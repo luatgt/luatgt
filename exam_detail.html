@@ -15,6 +15,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="exam-scoring.js"></script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
 :root{
@@ -179,7 +180,7 @@ body{-webkit-overflow-scrolling:touch;}
       <div class="sc-stat"><div class="n" id="scTotal">0</div><div class="l">Lượt thi</div></div>
       <div class="sc-stat" style="background:rgba(42,157,143,.3);"><div class="n" id="scPass">0</div><div class="l">Đạt</div></div>
       <div class="sc-stat" style="background:rgba(230,57,70,.3);"><div class="n" id="scFail">0</div><div class="l">Không đạt</div></div>
-      <div class="sc-stat"><div class="n" id="scBest">—</div><div class="l">Điểm cao nhất</div></div>
+      <div class="sc-stat"><div class="n" id="scBest">—</div><div class="l" id="scBestLabel">Số câu đúng cao nhất</div></div>
     </div>
   </div>
   <div class="filter-bar">
@@ -274,10 +275,6 @@ function fmtDT(val){
   if(isNaN(d)) return '—';
   const pad=x=>String(x).padStart(2,'0');
   return `${pad(d.getDate())}/${pad(d.getMonth()+1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-function fmtTime(secs){
-  if(!secs) return '—';
-  return `${Math.floor(secs/60)}:${String(secs%60).padStart(2,'0')}`;
 }
 
 // ================================================================
@@ -395,11 +392,13 @@ function updateFilterSets() {
 
 function updateStats() {
   const pass = allResults.filter(r=>r.passed===true).length;
+  const grades = allResults.map(r => r.gradingResult?.points).filter(Number.isFinite);
   const best = allResults.reduce((m,r)=>Math.max(m,Number(r.correctCount??r.score)||0),0);
   document.getElementById('scTotal').textContent = allResults.length;
   document.getElementById('scPass').textContent = pass;
   document.getElementById('scFail').textContent = allResults.length - pass;
-  document.getElementById('scBest').textContent = allResults.length > 0 ? best : '—';
+  document.getElementById('scBest').textContent = grades.length ? formatExamPoints(Math.max(...grades)) : (allResults.length ? best : '—');
+  document.getElementById('scBestLabel').textContent = grades.length ? 'Điểm quy tắc cao nhất' : 'Số câu đúng cao nhất';
 }
 
 function applyFilter(){
@@ -457,9 +456,10 @@ function renderHistory(){
           <b style="color:${barColor};font-size:13px;">${correct}/${total}</b>
           <div class="score-bar"><div class="score-bar-fill" style="width:${pct}%;background:${barColor};"></div></div>
         </div>
+        ${Number.isFinite(r.gradingResult?.points) ? `<small>Điểm ${formatExamPoints(r.gradingResult.points)}</small>` : ''}
       </td>
       <td><span class="${pass?'verdict-pass':'verdict-fail'}">${pass?'✓ ĐẠT':'✗ KHÔNG ĐẠT'}</span></td>
-      <td style="text-align:center;font-size:12px;color:var(--muted);">${fmtTime(r.timeTaken)}</td>
+      <td style="text-align:center;font-size:12px;color:var(--muted);">${formatExamDuration(r.timeTaken)}</td>
       <td><button class="btn-detail ${isOpen?'active':''}" id="btn-${r.id}" onclick="toggleDetail('${r.id}')">🔍 Xem</button></td>`;
     tbody.appendChild(tr);
     if(isOpen){
@@ -495,13 +495,16 @@ function renderDetailPanel(r, container){
       <h4>📋 Chi tiết bài làm – ${esc(r.setName||r.setCode||'')}</h4>
       <div class="detail-summary">
         <span>📅 ${fmtDT(r.timestamp)}</span>
-        <span>⏱ Thời gian: ${fmtTime(r.timeTaken)}</span>
+        <span>⏱ Thời gian làm bài ${formatExamDuration(r.timeTaken)}</span>
+        ${Number.isFinite(r.gradingResult?.passPoints) ? `<span>Điểm đạt ${formatExamPoints(r.gradingResult.passPoints)}</span>` : ''}
         ${r.lietFailed?'<span style="color:#fca5a5;">⚡ Sai câu liệt</span>':''}
         <span>🔢 Lần thứ ${r.attemptNumber||'?'}</span>
       </div>
+      ${Number.isFinite(r.gradingResult?.points) ? `<p class="detail-summary" style="margin-top:6px;">${esc(describeExamGrading(r.gradingResult))}</p>` : ''}
     </div>
     <div style="text-align:right;">
       <div class="detail-score">${correct}/${total}</div>
+      ${Number.isFinite(r.gradingResult?.points) ? `<div>Điểm ${formatExamPoints(r.gradingResult.points)}</div>` : ''}
       <div style="font-size:13px;opacity:.9;margin-top:4px;">${pass?'✅ ĐẠT':'❌ KHÔNG ĐẠT'}</div>
     </div>
   </div>`;
