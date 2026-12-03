@@ -24,6 +24,8 @@
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+  <script src="room-timing.js"></script>
+  <script src="exam-scoring.js"></script>
   <style>
     /* ===== RESET & BASE ===== */
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -929,50 +931,47 @@
       <div style="background:white;border-radius:20px;box-shadow:0 8px 32px rgba(0,0,0,.12);overflow:hidden;margin-bottom:16px;">
         <div id="wrBanner" style="background:linear-gradient(135deg,#1d3557,#264a8a,#2a9d8f);padding:24px 20px;color:white;">
           <div style="font-size:36px;margin-bottom:8px;" id="wrBannerIcon">&#127979;</div>
-          <h2 id="wrRoomTitle" style="font-size:19px;font-weight:800;margin:0 0 6px;">Phong thi Online</h2>
+          <h2 id="wrRoomTitle" style="font-size:19px;font-weight:800;margin:0 0 6px;">Phòng thi online</h2>
           <div id="wrRoomMeta" style="font-size:12px;opacity:.85;line-height:1.8;"></div>
         </div>
         <div style="padding:24px 20px;">
           <div id="wrLoadingPanel" style="text-align:center;padding:16px 0;">
             <div style="display:inline-block;width:32px;height:32px;border:3px solid #ddd;border-top-color:#0d6efd;border-radius:50%;animation:spin .8s linear infinite;"></div>
-            <div style="margin-top:10px;font-size:13px;color:#6c757d;">Dang tai thong tin phong thi...</div>
+            <div style="margin-top:10px;font-size:13px;color:#6c757d;">Đang tải thông tin phòng thi…</div>
           </div>
           <div id="wrCountdownPanel" style="display:none;">
-            <div style="font-size:12px;color:#6c757d;font-weight:600;margin-bottom:8px;text-transform:uppercase;letter-spacing:.5px;">&#9203; Phong thi mo sau</div>
+            <div style="font-size:12px;color:#6c757d;font-weight:600;margin-bottom:8px;text-transform:uppercase;letter-spacing:.5px;">&#9203; Phòng thi mở sau</div>
             <div id="wrCountdownDisplay" style="font-size:54px;font-weight:900;color:#1d3557;font-variant-numeric:tabular-nums;letter-spacing:-2px;line-height:1;margin-bottom:6px;">--:--:--</div>
             <div id="wrCountdownDate" style="font-size:12px;color:#6c757d;margin-bottom:14px;"></div>
             <div style="padding:10px 14px;background:#f8f9fa;border-radius:10px;font-size:12px;color:#6c757d;line-height:1.6;">
-              Bai thi se <strong>tu dong bat dau</strong> khi den gio. Vui long giu nguyen trang nay.
+              Bài thi sẽ tự bắt đầu sau 10 giây kể từ lúc mở phòng. Vui lòng giữ trang này.
             </div>
           </div>
           <div id="wrOpeningPanel" style="display:none;">
             <div style="font-size:36px;margin-bottom:8px;">&#127919;</div>
-            <div style="font-size:17px;font-weight:800;color:#1d3557;margin-bottom:4px;">Phong thi da mo!</div>
-            <div style="font-size:13px;color:#6c757d;margin-bottom:16px;">Tu dong vao thi sau</div>
+            <div style="font-size:17px;font-weight:800;color:#1d3557;margin-bottom:4px;">Phòng thi đã mở!</div>
+            <div style="font-size:13px;color:#6c757d;margin-bottom:16px;">Tự động vào thi sau</div>
             <div id="wrOpeningCountdown" style="font-size:80px;font-weight:900;color:#0d6efd;font-variant-numeric:tabular-nums;line-height:1;margin-bottom:16px;">10</div>
             <div style="width:100%;height:8px;background:#e9ecef;border-radius:4px;margin-bottom:20px;overflow:hidden;">
               <div id="wrOpeningBar" style="height:100%;background:linear-gradient(90deg,#0d6efd,#0dcaf0);border-radius:4px;width:100%;transition:none;"></div>
             </div>
-            <button id="wrEnterBtn" onclick="_enterExamNow()"
-              style="width:100%;padding:16px;background:linear-gradient(135deg,#0d6efd,#0856d6);color:white;border:none;border-radius:14px;font-size:16px;font-weight:800;cursor:pointer;box-shadow:0 4px 16px rgba(13,110,253,.4);letter-spacing:.3px;transition:transform .15s;">
-              &#9654; Vao thi ngay
-            </button>
-            <div style="margin-top:10px;font-size:11px;color:#adb5bd;">Hoac cho dem nguoc ve 0 de tu dong vao</div>
+
           </div>
           <div id="wrErrorPanel" style="display:none;padding:16px 0;">
             <div style="font-size:36px;margin-bottom:8px;">&#9888;&#65039;</div>
-            <div id="wrErrorMsg" style="font-size:14px;color:#dc3545;font-weight:600;"></div>
+            <div id="wrErrorMsg" role="alert" style="font-size:14px;color:#dc3545;font-weight:600;margin-bottom:16px;"></div>
+            <button class="btn-header btn-back" onclick="location.href='exam.html'">⬅ Quay lại trang học viên</button>
           </div>
         </div>
       </div>
       <div style="background:white;border-radius:14px;box-shadow:0 4px 16px rgba(0,0,0,.08);padding:14px 18px;text-align:left;margin-bottom:12px;">
-        <div style="font-weight:700;font-size:12px;color:#1d3557;margin-bottom:6px;text-transform:uppercase;letter-spacing:.4px;">Thong tin thi sinh</div>
+        <div style="font-weight:700;font-size:12px;color:#1d3557;margin-bottom:6px;text-transform:uppercase;letter-spacing:.4px;">Thông tin thí sinh</div>
         <div style="display:flex;flex-direction:column;gap:4px;font-size:13px;color:#636e72;">
           <div id="wrStudentName"></div>
           <div id="wrStudentCode"></div>
         </div>
       </div>
-      <div style="font-size:11px;color:#adb5bd;">Vui long khong thoat hoac tai lai trang nay</div>
+      <div style="font-size:11px;color:#adb5bd;">Vui lòng giữ trang này trong khi chờ.</div>
     </div>
   </div>
 
@@ -982,6 +981,7 @@
       <div class="exam-header-left" style="flex:1;min-width:0;">
         <h2 id="examSetName">Đề thi</h2>
         <p id="examStudentInfo"></p>
+        <p id="examGradingRequirement" hidden style="font-size:12px;margin-top:4px;"></p>
         <div class="exam-progress-wrap" id="examProgressWrap" style="display:none;">
           <div class="exam-progress-bar" id="examProgressBar" style="width:0%"></div>
         </div>
@@ -1031,6 +1031,7 @@
         <div class="result-verdict-text" id="resVerdictText">ĐẠT</div>
         <div class="result-score" id="resScore">—</div>
         <div class="result-score-label" id="resScoreLabel">câu đúng / tổng số câu</div>
+        <div class="result-score-label" id="resGradingRule" hidden style="margin-top:6px;"></div>
       </div>
       <div class="result-detail-grid" id="resDetailGrid"></div>
       <div id="resSaveStatus" style="margin-bottom:16px;"></div>
@@ -1063,9 +1064,6 @@
     <div style="width:110px;height:110px;background:linear-gradient(135deg,#dc3545,#c82333);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:56px;animation:timeUpPulse .6s ease infinite alternate,timeUpShake .5s ease 3;">⏰</div>
     <div style="font-size:30px;font-weight:900;letter-spacing:-0.5px;">Hết thời gian làm bài!</div>
     <div style="font-size:15px;opacity:.82;max-width:320px;line-height:1.7;">Hệ thống đang tự động nộp bài và tính kết quả của bạn...</div>
-    <div style="width:240px;height:8px;background:rgba(255,255,255,.2);border-radius:4px;overflow:hidden;margin-top:6px;">
-      <div id="timeUpBar" style="height:100%;background:white;width:100%;border-radius:4px;"></div>
-    </div>
   </div>
 
   <script>
@@ -1195,7 +1193,6 @@
   // UI SETUP
   // ================================================================
   async function setupUI() {
-    ensureAuth().catch(e => console.warn("Pre-auth:", e.code||e.message));
     if (IS_GUEST) {
       document.getElementById("guestBanner").style.display = "flex";
       document.getElementById("studentBanner").style.display = "none";
@@ -1278,7 +1275,9 @@
     safe("mDesc",  selectedSet.description||"Đề thi lý thuyết giao thông đường bộ");
     safe("mQuestions", selectedSet.totalQuestions||selectedSet.questionCount||0);
     safe("mTime",  (selectedSet.examTime||selectedSet.duration||selectedSet.timeLimit||0)+"'");
-    safe("mPass",  selectedSet.passScore||selectedSet.minCorrect||"—");
+    const passCount = selectedSet.passScore || selectedSet.minCorrect || "—";
+    const passPoints = selectedSet.grading?.enabled ? selectedSet.grading.passPoints : null;
+    safe("mPass", Number.isFinite(passPoints) ? `${passCount} câu · ${formatExamPoints(passPoints)} điểm` : passCount);
     const groupsEl = document.getElementById("mGroups");
     if (groupsEl) {
       groupsEl.innerHTML = "";
@@ -1301,7 +1300,8 @@
     if (lietRule) {
       if (liet > 0 || selectedSet.hasLiet) {
         lietRule.style.display = "list-item";
-        lietRule.textContent = `Có ${liet} câu điểm liệt. Trả lời sai câu liệt sẽ không đạt.`;
+        const required = selectedSet.passRequireLiet !== false ? ' Cần trả lời đúng câu liệt để đạt.' : '';
+        lietRule.textContent = `Có ${liet || 1} câu điểm liệt.${required}`;
       } else { lietRule.style.display = "none"; }
     }
     const btn = document.getElementById("mStartBtn");
@@ -1325,7 +1325,7 @@
       const moto=[], oto=[];
       allSets = [];
       snap.forEach(doc => {
-        const s = { id:doc.id, ...doc.data() };
+        const s = { ...doc.data(), id: doc.id };
         if (IS_GUEST && !s.isGuestDemo) return;
         if (IS_STUDENT && s.isGuestDemo) return;
         const cat = (s.examType||s.category||"").toLowerCase();
@@ -1361,16 +1361,19 @@
   let timerInterval = null;
   let examStartTime = null;
   let examSubmitted = false;
+  let examClock = null;
+  let examGrading = null;
+  let examPreparing = false;
 
   // ================================================================
   // LOAD QUESTIONS — ĐÃ SỬA: thêm fallback nhiều field name
   // ================================================================
-  async function loadQuestionsForSet(set) {
+  async function loadQuestionsForSet(set, layout) {
     const setCode = set.code || set.id;
 
     // Kiểm tra cache RAM trước
     let snap;
-    if (_qCache.has(setCode)) {
+    if (!layout && _qCache.has(setCode)) {
       const cachedDocs = _qCache.get(setCode);
       if (cachedDocs && cachedDocs.length > 0) {
         snap = { docs: cachedDocs, empty: false };
@@ -1380,6 +1383,12 @@
     if (!snap) {
       // Helper: thử một cặp (fieldName, fieldValue) với nhiều cách get
       const _tryQuery = async (fieldName, fieldValue) => {
+        if (layout) {
+          try {
+            const result = await db.collection("questions").where(fieldName, "==", fieldValue).get({ source: 'server' });
+            return result.empty ? null : result;
+          } catch (_) { return null; }
+        }
         // 1. Cache local + orderBy
         try {
           const s = await db.collection("questions")
@@ -1448,7 +1457,7 @@
           const subSnap = await db.collection('questionSets')
             .doc(set.id)
             .collection('questions')
-            .get();
+            .get(layout ? { source: 'server' } : {});
           if (!subSnap.empty) {
             snap = subSnap;
             console.log(`✅ Tìm thấy câu hỏi qua subcollection questionSets/${set.id}/questions`);
@@ -1457,7 +1466,7 @@
       }
 
       // Lưu vào cache nếu có kết quả
-      if (snap && !snap.empty) {
+      if (!layout && snap && !snap.empty) {
         _qCache.set(setCode, snap.docs);
       }
     } // end if (!snap)
@@ -1473,81 +1482,123 @@
       );
     }
 
-    const allQ = snap.docs.map(d => ({ docId: d.id, ...d.data() }));
+    const allQ = snap.docs.map(doc => ({ docId: doc.id, ...doc.data() }));
+    if (layout) allQ.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
 
-    // Câu liệt: isLiet===true hoặc groupIndex===-1
-    const lietQ   = allQ.filter(q => q.isLiet === true || q.groupIndex === -1);
-    const normalQ = allQ.filter(q => q.isLiet !== true && q.groupIndex !== -1);
-
-    const groupDetails = Array.isArray(set.groupDetails) ? set.groupDetails : [];
+    const isCritical = question => question.isLiet === true || Number(question.groupIndex) === -1;
+    const lietQ = allQ.filter(isCritical);
+    const normalQ = allQ.filter(question => !isCritical(question));
+    const groups = Array.isArray(set.groupDetails) ? set.groupDetails : [];
     let selected = [];
 
-    if (groupDetails.length > 0) {
-      groupDetails.forEach((g, idx) => {
-        const count = g.count || g.questionCount || 0;
+    if (groups.length) {
+      groups.forEach((group, index) => {
+        const count = layout ? layout.groupCounts[index] : (group.count || group.questionCount || 0);
         if (!count) return;
-        const bucket = normalQ.filter(q =>
-          q.groupIndex === idx ||
-          q.groupIndex === String(idx) ||
-          Number(q.groupIndex) === idx
-        );
+        const bucket = normalQ.filter(question => Number(question.groupIndex) === index);
+        if (layout && bucket.length < count) {
+          throw new Error(`Nhóm "${group.name || index + 1}" cần ${count} câu nhưng chỉ có ${bucket.length}.`);
+        }
         selected = selected.concat(pickRandom(bucket, count));
       });
     } else {
-      const total = set.totalQuestions || set.questionCount || normalQ.length;
-      selected = pickRandom(normalQ, total);
+      const normalCount = layout ? layout.normalCount : (set.totalQuestions || set.questionCount || normalQ.length);
+      selected = pickRandom(normalQ, normalCount);
     }
 
-    const lietCount = set.lietCount || 0;
-    const pickedLiet = lietQ.slice(0, lietCount || lietQ.length);
-    const lietPositions = Array.isArray(set.lietPositions) ? set.lietPositions : [];
-
-    let finalQ = [...selected];
-    if (lietPositions.length > 0 && pickedLiet.length > 0) {
-      pickedLiet.forEach((lq, i) => {
-        const pos = Math.min((lietPositions[i] || 1) - 1, finalQ.length);
-        finalQ.splice(pos, 0, { ...lq, isLietQuestion: true });
-      });
-    } else {
-      pickedLiet.forEach(lq => finalQ.push({ ...lq, isLietQuestion: true }));
+    const lietCount = layout ? layout.criticalCount : (set.lietCount || lietQ.length);
+    const pickedLiet = lietQ.slice(0, lietCount);
+    if (layout && (selected.length !== layout.normalCount || pickedLiet.length !== lietCount)) {
+      throw new Error(`Đề cần ${layout.normalCount} câu thường và ${lietCount} câu liệt. Hãy bổ sung câu hỏi trước khi thi.`);
     }
 
-    if (!finalQ.length) throw new Error("Không tạo được đề thi. Kiểm tra cấu hình nhóm và số câu.");
-    return finalQ;
+    const positions = layout ? layout.positions : (Array.isArray(set.lietPositions) ? set.lietPositions : []);
+    const inserts = pickedLiet.map((question, index) => ({
+      question: { ...question, isLietQuestion: true },
+      position: positions.length ? (positions[index] || 1) - 1 : Infinity
+    }));
+    if (layout && positions.length) inserts.sort((a, b) => a.position - b.position);
+    for (const { question, position } of inserts) {
+      selected.splice(Math.min(position, selected.length), 0, question);
+    }
+
+    if (!selected.length) throw new Error("Không tạo được đề thi. Kiểm tra cấu hình nhóm và số câu.");
+    return selected.map((question, index) => {
+      const correctAnswer = normalizeExamAnswer(question.correctAnswer, Array.isArray(question.answers) ? question.answers.length : 0);
+      if (layout && correctAnswer === null) throw new Error(`Câu ${index + 1} của đề vừa tạo chưa có đáp án hợp lệ.`);
+      return { ...question, correctAnswer };
+    });
+  }
+
+  async function prepareExamAttempt(set, defaultMinutes) {
+    const durationSeconds = getExamDurationSeconds(set, defaultMinutes);
+    const layout = set.grading?.enabled === true ? getGradedExamLayout(set) : null;
+    const grading = layout ? validateExamGrading(set.grading, layout.total, durationSeconds) : null;
+    const loadedQuestions = await loadQuestionsForSet(set, layout);
+    const passCount = Number(set.passScore || set.minCorrect || Math.ceil(loadedQuestions.length * 0.8));
+    if (grading && (!Number.isInteger(passCount) || passCount < 1 || passCount > loadedQuestions.length)) {
+      throw new Error('Số câu đúng tối thiểu của bộ đề chưa hợp lệ.');
+    }
+    return { set, durationSeconds, grading, loadedQuestions };
+  }
+
+  function startExamAttempt(prepared, endAt = Infinity) {
+    const startedAt = Date.now();
+    const durationMs = Math.min(prepared.durationSeconds * 1000, endAt - startedAt);
+    if (!(durationMs > 0)) throw new Error('Phòng thi đã hết thời gian làm bài.');
+
+    selectedSet = prepared.set;
+    questions = prepared.loadedQuestions;
+    examGrading = prepared.grading;
+    userAnswers = new Array(questions.length).fill(null);
+    currentIdx = 0;
+    examStartTime = new Date(startedAt);
+    examSubmitted = false;
+    examClock = { startedTick: performance.now(), durationMs };
+    timerSec = Math.ceil(durationMs / 1000);
+    const info = document.getElementById('examGradingRequirement');
+    info.hidden = !examGrading;
+    info.textContent = examGrading ? `Điểm đạt theo quy tắc ${formatExamPoints(examGrading.passPoints)}` : '';
+    startTimer();
   }
 
   async function beginExam() {
+    if (!selectedSet || examPreparing || examStartTime) return;
+    examPreparing = true;
+    const setId = selectedSet.id;
     const overlay = document.getElementById("startOverlay");
-    if(overlay) overlay.classList.add("show");
+    if (overlay) overlay.classList.add("show");
     const msg = document.getElementById("startMsg");
-    if(msg) msg.textContent = "Đang tải câu hỏi từ thư viện…";
+    if (msg) msg.textContent = "Đang tải câu hỏi từ thư viện…";
     try {
       await ensureAuth();
-      questions = await loadQuestionsForSet(selectedSet);
-      if (!questions.length) throw new Error("Không có câu hỏi nào được tải.");
-    } catch(e) {
-      if(overlay) overlay.classList.remove("show");
-      alert("Lỗi tải câu hỏi: " + e.message);
-      return;
+      const snap = await db.collection('questionSets').doc(setId).get({ source: 'server' });
+      if (!snap.exists) throw new Error('Bộ đề không còn tồn tại.');
+      const latestSet = { ...snap.data(), id: snap.id };
+      if (latestSet.status !== 'active' || Boolean(latestSet.isGuestDemo) !== IS_GUEST) {
+        throw new Error('Bộ đề hiện chưa mở cho lượt thi này.');
+      }
+      const prepared = await prepareExamAttempt(latestSet, 19);
+      startExamAttempt(prepared);
+      if (IS_STUDENT) startExamPresence();
+      closeModal();
+      document.getElementById("pgSelect").classList.remove("active");
+      document.getElementById("pgExam").classList.add("active");
+      document.getElementById("examSetName").textContent = latestSet.name || latestSet.title || "Đề thi";
+      const header = document.getElementById("headerVi");
+      if (header) header.textContent = "ĐANG THI – " + (latestSet.name || "").toUpperCase();
+      const note = document.getElementById("headerEn");
+      if (note) note.textContent = "Không thoát trình duyệt khi đang làm bài";
+      const buttons = document.getElementById("headerBtns");
+      if (buttons) buttons.replaceChildren();
+      renderQuestion(0);
+      buildQmap();
+    } catch (error) {
+      alert("Lỗi tải câu hỏi: " + error.message);
+    } finally {
+      examPreparing = false;
+      if (overlay) overlay.classList.remove("show");
     }
-    userAnswers   = new Array(questions.length).fill(null);
-    currentIdx    = 0;
-    examSubmitted = false;
-    examStartTime = new Date();
-    const examMinutes = selectedSet.examTime || selectedSet.duration || selectedSet.timeLimit || 19;
-    timerSec = examMinutes * 60;
-    startTimer();
-    if (IS_STUDENT) startExamPresence();
-    closeModal();
-    document.getElementById("pgSelect").classList.remove("active");
-    document.getElementById("pgExam").classList.add("active");
-    document.getElementById("examSetName").textContent = selectedSet.name||selectedSet.title||"Đề thi";
-    const hv = document.getElementById("headerVi"); if(hv) hv.textContent = "ĐANG THI – "+((selectedSet.name||"").toUpperCase());
-    const he = document.getElementById("headerEn"); if(he) he.textContent = "Không thoát trình duyệt khi đang làm bài";
-    const hBtn = document.getElementById("headerBtns"); if(hBtn) hBtn.innerHTML="";
-    if(overlay) overlay.classList.remove("show");
-    renderQuestion(0);
-    buildQmap();
   }
 
   // ── Render câu hỏi ──────────────────────────────────────────────
@@ -1602,6 +1653,7 @@
   }
 
   function selectAnswer(idx, val) {
+    if (!canEditExam()) return;
     userAnswers[idx] = val;
     renderQuestion(idx);
     if (IS_STUDENT) updatePresenceState();
@@ -1650,35 +1702,42 @@
   }
 
   // ── Timer ───────────────────────────────────────────────────────
+  function getExamElapsedMs() {
+    const elapsed = Math.max(performance.now() - examClock.startedTick, Date.now() - examStartTime.getTime());
+    return Math.max(0, Math.min(examClock.durationMs, Math.ceil(elapsed)));
+  }
+
+  function canEditExam() {
+    if (!examClock || examSubmitted) return false;
+    if (getExamElapsedMs() < examClock.durationMs) return true;
+    tickExamTimer();
+    return false;
+  }
+
+  function tickExamTimer() {
+    if (!examClock || examSubmitted) return;
+    const previousSeconds = timerSec;
+    timerSec = Math.ceil((examClock.durationMs - getExamElapsedMs()) / 1000);
+    if (timerSec !== previousSeconds) renderTimer();
+
+    if (timerSec === 0) {
+      const timeUp = document.getElementById('timeUpOverlay');
+      if (timeUp) timeUp.style.display = 'flex';
+      submitExam(true).finally(() => { if (timeUp) timeUp.style.display = 'none'; });
+    } else if (IS_STUDENT && timerSec !== previousSeconds && timerSec % 30 === 0) {
+      updatePresenceState();
+    }
+  }
+
   function startTimer() {
-    if (timerInterval) clearInterval(timerInterval);
-    timerInterval = setInterval(() => {
-      timerSec--;
-      if (timerSec <= 0) {
-        clearInterval(timerInterval);
-        timerSec = 0;
-        renderTimer();
-        const tuo = document.getElementById('timeUpOverlay');
-        if (tuo) {
-          tuo.style.display = 'flex';
-          const bar = document.getElementById('timeUpBar');
-          if (bar) {
-            bar.style.transition = 'none';
-            bar.style.width = '100%';
-            setTimeout(() => { bar.style.transition = 'width 3s linear'; bar.style.width = '0%'; }, 80);
-          }
-        }
-        setTimeout(() => {
-          if (tuo) tuo.style.display = 'none';
-          submitExam(true);
-        }, 3200);
-        return;
-      }
-      renderTimer();
-      if (IS_STUDENT && timerSec % 30 === 0) updatePresenceState();
-    }, 1000);
+    clearInterval(timerInterval);
+    timerInterval = setInterval(tickExamTimer, 200);
     renderTimer();
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) tickExamTimer();
+  });
 
   function renderTimer() {
     const el = document.getElementById("timerDisplay");
@@ -1690,6 +1749,7 @@
 
   // ── Submit ──────────────────────────────────────────────────────
   function confirmSubmit() {
+    if (!canEditExam()) return;
     const unanswered = userAnswers.reduce((acc, a, i) => { if(a===null) acc.push(i+1); return acc; }, []);
     const modal = document.getElementById('customConfirmSubmit');
     const uInfo = document.getElementById('ccUnansweredInfo');
@@ -1706,13 +1766,15 @@
   }
 
   async function submitExam(autoSubmit) {
-    if (examSubmitted) return;
+    if (examSubmitted || !examClock) return;
+    const elapsedMs = getExamElapsedMs();
     examSubmitted = true;
     if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+    document.getElementById('customConfirmSubmit').classList.remove('show');
 
     let correct=0, wrong=0, skip=0, lietFailed=false;
     const set = selectedSet;
-    const passScore = set.passScore || set.minCorrect || Math.ceil(questions.length*0.8);
+    const passScore = Number(set.passScore || set.minCorrect || Math.ceil(questions.length * 0.8));
     const passRequireLiet = set.passRequireLiet !== false;
 
     questions.forEach((q, i) => {
@@ -1723,8 +1785,10 @@
       else { wrong++; if(isLiet) lietFailed=true; }
     });
 
-    const passed = correct >= passScore && (!passRequireLiet || !lietFailed);
-    const timeTaken = Math.round((Date.now() - examStartTime.getTime()) / 1000);
+    const gradingResult = evaluateExamGrading(examGrading, correct, elapsedMs);
+    const passedByRules = !gradingResult || (gradingResult.matchedRule !== null && gradingResult.points >= gradingResult.passPoints);
+    const passed = correct >= passScore && (!passRequireLiet || !lietFailed) && passedByRules;
+    const timeTaken = Math.ceil(elapsedMs / 1000);
 
     let saveOk = false;
     let saveError = null;
@@ -1741,10 +1805,8 @@
       } catch(e) { console.warn("Không đếm được lần thi:", e.code); }
 
       try {
-        const _urlParams  = new URLSearchParams(location.search);
-        const _examRoomId    = _urlParams.get('roomId')    || localStorage.getItem('examRoomId')    || '';
-        const _examRoomTitle = localStorage.getItem('examRoomTitle')   || '';
-        const _examRoomSetName = localStorage.getItem('examRoomSetName') || '';
+        const _examRoomId = _waitRoomId;
+        const _examRoomTitle = _waitRoomData?.title || '';
 
         const resultData = {
           studentCode,
@@ -1761,6 +1823,7 @@
           passed,
           lietFailed,
           timeTaken,
+          ...(gradingResult ? { gradingResult } : {}),
           attemptNumber,
           ...(_examRoomId ? {
             examRoomId:    _examRoomId,
@@ -1790,27 +1853,29 @@
         console.error("❌ Lỗi lưu examResults:", e.code, e.message);
       }
 
-      try {
-        const stuRef = db.collection("students").doc(studentCode);
-        const stuSnap = await stuRef.get();
-        if (stuSnap.exists) {
-          const stuData = stuSnap.data();
-          const prevBest = stuData.bestScore || 0;
-          const prevExams = stuData.exams || stuData.totalExams || 0;
-          const prevAvg = stuData.avgScore || 0;
-          const newBest = Math.max(prevBest, correct);
-          const newExams = prevExams + 1;
-          const newAvg = Math.round((prevAvg * prevExams + correct) / newExams);
-          await stuRef.update({
-            exams: newExams, totalExams: newExams,
-            bestScore: newBest, avgScore: newAvg,
-            lastScore: correct, lastPassed: passed,
-            lastExamDate: firebase.firestore.FieldValue.serverTimestamp(),
-            lastSetCode: set.code||set.id,
-            lastSetName: set.name||set.title||""
-          });
-        }
-      } catch(e) { console.warn("⚠️ Không cập nhật được students doc:", e.code); }
+      if (saveOk) {
+        try {
+          const stuRef = db.collection("students").doc(studentCode);
+          const stuSnap = await stuRef.get();
+          if (stuSnap.exists) {
+            const stuData = stuSnap.data();
+            const prevBest = stuData.bestScore || 0;
+            const prevExams = stuData.exams || stuData.totalExams || 0;
+            const prevAvg = stuData.avgScore || 0;
+            const newBest = Math.max(prevBest, correct);
+            const newExams = prevExams + 1;
+            const newAvg = Math.round((prevAvg * prevExams + correct) / newExams);
+            await stuRef.update({
+              exams: newExams, totalExams: newExams,
+              bestScore: newBest, avgScore: newAvg,
+              lastScore: correct, lastPassed: passed,
+              lastExamDate: firebase.firestore.FieldValue.serverTimestamp(),
+              lastSetCode: set.code||set.id,
+              lastSetName: set.name||set.title||""
+            });
+          }
+        } catch(e) { console.warn("⚠️ Không cập nhật được students doc:", e.code); }
+      }
     }
 
     if (IS_STUDENT && db) {
@@ -1822,11 +1887,11 @@
       } catch(_){}
     }
 
-    showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, saveOk, saveError, savedDocId });
+    showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, gradingResult, saveOk, saveError, savedDocId });
   }
 
   // ── Result page ─────────────────────────────────────────────────
-  function showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, saveOk, saveError, savedDocId }) {
+  function showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, gradingResult, saveOk, saveError, savedDocId }) {
     document.getElementById("pgExam").classList.remove("active");
     document.getElementById("pgResult").classList.add("active");
     const hv = document.getElementById("headerVi"); if(hv) hv.textContent = "KẾT QUẢ BÀI THI";
@@ -1836,17 +1901,21 @@
     const safe = (id,v) => { const el=document.getElementById(id); if(el) el.textContent=v; };
     safe("resVerdict",     passed?"🎉":"😔");
     safe("resVerdictText", passed?"ĐẠT":"KHÔNG ĐẠT");
-    safe("resScore",       `${correct}/${questions.length}`);
-    safe("resScoreLabel",  `câu đúng trên tổng ${questions.length} câu · Cần ${passScore} câu để đạt`);
+    const rawCount = `${correct}/${questions.length}`;
+    safe("resScore", gradingResult ? formatExamPoints(gradingResult.points) : rawCount);
+    safe("resScoreLabel", gradingResult
+      ? `${rawCount} câu đúng · Cần ${passScore} câu đúng và ${formatExamPoints(gradingResult.passPoints)} điểm để đạt`
+      : `câu đúng trên tổng ${questions.length} câu · Cần ${passScore} câu để đạt`);
+    document.getElementById('resGradingRule').hidden = !gradingResult;
+    if (gradingResult) safe("resGradingRule", describeExamGrading(gradingResult));
     const vt = document.getElementById("resVerdictText");
     if(vt) vt.className = "result-verdict-text "+(passed?"pass":"fail");
-    const mm = Math.floor(timeTaken/60), ss2 = timeTaken%60;
     const grid = document.getElementById("resDetailGrid");
     if(grid) grid.innerHTML = `
       <div class="rd-card"><div class="rd-num" style="color:var(--green)">${correct}</div><div class="rd-lbl">Câu đúng</div></div>
       <div class="rd-card"><div class="rd-num" style="color:var(--red)">${wrong}</div><div class="rd-lbl">Câu sai</div></div>
       <div class="rd-card"><div class="rd-num" style="color:var(--muted)">${skip}</div><div class="rd-lbl">Bỏ qua</div></div>
-      <div class="rd-card"><div class="rd-num">${String(mm).padStart(2,'0')}:${String(ss2).padStart(2,'0')}</div><div class="rd-lbl">Thời gian</div></div>
+      <div class="rd-card"><div class="rd-num">${formatExamDuration(timeTaken)}</div><div class="rd-lbl">Thời gian</div></div>
       ${lietFailed?`<div class="rd-card"><div class="rd-num" style="color:var(--yellow)">⚠</div><div class="rd-lbl">Sai câu liệt</div></div>`:""}`;
 
     const saveEl = document.getElementById("resSaveStatus");
@@ -1872,8 +1941,8 @@
         const chosen = userAnswers[i];
         const correct2 = q.correctAnswer;
         const isLiet = q.isLietQuestion || q.isLiet === true || q.groupIndex === -1;
-        const isRight = chosen === correct2;
-        const isSkip  = chosen === null;
+        const isSkip = chosen === null;
+        const isRight = !isSkip && chosen === correct2;
         const cls = isLiet?"q-liet ":"";
         const statusCls = isRight?"q-correct":isSkip?"q-skip":"q-wrong";
         const labels = ["A","B","C","D","E"];
@@ -1906,10 +1975,10 @@
             <span style="white-space:nowrap;flex-shrink:0;">${isRight?"✅ Đúng":isSkip?"⬜ Bỏ qua":"❌ Sai"}</span>
           </div>
           ${!isRight && !isSkip ? `<div style="font-size:12px;color:var(--muted);margin-top:4px;">
-            Bạn chọn: <b style="color:var(--red)">${chosenAns||"—"}</b>
-            &nbsp;·&nbsp; Đáp án đúng: <b style="color:var(--green)">${correctAns}</b>
+            Bạn chọn: <b style="color:var(--red)">${esc(chosenAns || "—")}</b>
+            &nbsp;·&nbsp; Đáp án đúng: <b style="color:var(--green)">${esc(correctAns)}</b>
           </div>` : ""}
-          ${isSkip ? `<div style="font-size:12px;color:var(--muted);margin-top:4px;">Đáp án đúng: <b style="color:var(--green)">${correctAns}</b></div>` : ""}
+          ${isSkip ? `<div style="font-size:12px;color:var(--muted);margin-top:4px;">Đáp án đúng: <b style="color:var(--green)">${esc(correctAns)}</b></div>` : ""}
           ${detail}
         </div>`;
       }).join("");
@@ -1933,7 +2002,7 @@
     if (_presenceHbTimer) clearInterval(_presenceHbTimer);
     _presenceHbTimer = setInterval(() => _sendPresence(false), 20000);
 
-    const activeRoomId = _waitRoomId || localStorage.getItem('examRoomId');
+    const activeRoomId = _waitRoomId;
     if (activeRoomId && db) {
       UnsubManager.add('activeRoom', db.collection('examRooms').doc(activeRoomId).onSnapshot(snap => {
         if (!snap.exists) return;
@@ -1969,7 +2038,7 @@
       if (signal.type === 'warning' || signal.type === 'broadcast') showAdminWarning(signal.message);
       else if (signal.type === 'force_end' && !examSubmitted) {
         showAdminWarning('⚠ ' + signal.message);
-        setTimeout(() => submitExam(true), 3000);
+        submitExam(true);
       }
       _presenceRef.update({ adminSignal: firebase.firestore.FieldValue.delete() }).catch(()=>{});
     }));
@@ -2000,6 +2069,10 @@
       payload.totalQuestions   = questions.length;
       payload.answeredCount    = answered;
       payload.timeRemaining    = timerSec;
+      if (_waitRoomId) {
+        payload.examRoomId = _waitRoomId;
+        if (isFirst) payload.examStartTime = firebase.firestore.FieldValue.serverTimestamp();
+      }
     }
     if (isFirst) payload.startAt = firebase.firestore.FieldValue.serverTimestamp();
     _presenceRef.set(payload, { merge:true }).catch(()=>{});
@@ -2039,8 +2112,8 @@
       const serverToken = snap.data()?.token;
       if (serverToken && serverToken !== myToken) {
         if (examStartTime && !examSubmitted) {
-          showAdminWarning('🔒 Tài khoản của bạn đã đăng nhập từ thiết bị khác. Bài thi sẽ tự động nộp trong 5 giây.');
-          setTimeout(() => { if (!examSubmitted) submitExam(true); }, 5000);
+          showAdminWarning('🔒 Tài khoản đã đăng nhập từ thiết bị khác. Hệ thống đang tự động nộp bài.');
+          submitExam(true);
         } else {
           const modal = document.getElementById('kickoutModal');
           document.getElementById('kickoutIcon').textContent = '🔒';
@@ -2073,13 +2146,15 @@
         }
       }
       await setupUI();
-      await loadSets();
-      if (IS_STUDENT) await checkRoomWaiting();
+      const roomId = IS_STUDENT ? new URLSearchParams(location.search).get('roomId') : null;
+      if (roomId) await checkRoomWaiting(roomId);
+      else await loadSets();
+      const section = roomId ? 'Phòng chờ' : 'Trang chọn đề';
       if (IS_STUDENT && db && studentCode) {
         _presenceRef = db.collection('presence').doc(studentCode);
         _presenceRef.set({
           isOnline: true, studentCode, studentName: studentName||'',
-          userType: 'student', currentSection: 'Trang chọn đề',
+          userType: 'student', currentSection: section, examRoomId: roomId,
           tabHidden: false, lastActive: firebase.firestore.FieldValue.serverTimestamp(),
           startAt: firebase.firestore.FieldValue.serverTimestamp(), _clientTime: Date.now()
         }, { merge: true }).catch(()=>{});
@@ -2087,7 +2162,7 @@
         setInterval(() => {
           if (_presenceStarted) return;
           if (_presenceRef) _presenceRef.set({
-            isOnline:true, currentSection:'Trang chọn đề', tabHidden: document.hidden,
+            isOnline:true, currentSection: section, tabHidden: document.hidden,
             lastActive: firebase.firestore.FieldValue.serverTimestamp(), _clientTime: Date.now()
           }, { merge:true }).catch(()=>{});
         }, 20000);
@@ -2103,7 +2178,7 @@
             showAdminWarning(signal.message);
           } else if (signal.type === 'force_end' && !examSubmitted) {
             showAdminWarning('⚠ ' + signal.message);
-            setTimeout(() => { if (!examSubmitted) submitExam(true); }, 3000);
+            submitExam(true);
           }
           _presenceRef.update({ adminSignal: firebase.firestore.FieldValue.delete() }).catch(()=>{});
         }));
@@ -2195,80 +2270,158 @@
   // ================================================================
   // PHÒNG CHỜ THI ONLINE
   // ================================================================
-  let _waitRoomId    = null;
-  let _waitRoomData  = null;
-  let _waitCdInterval   = null;
-  let _waitRoomUnsub    = null;
-  let _openingCdTimer   = null;
-  let _openingStarted   = false;
+  const ROOM_OPEN_COUNTDOWN_MS = 10000;
+  let _waitRoomId = null;
+  let _waitRoomData = null;
+  let _waitCdInterval = null;
+  let _openingDeadline = null;
+  let _enteringExam = false;
+  let _waitRoomFailed = false;
 
-  async function checkRoomWaiting() {
-    const params = new URLSearchParams(location.search);
-    const roomId = params.get('roomId');
-    if (!roomId || !IS_STUDENT || !db) return;
+  async function checkRoomWaiting(roomId) {
     _waitRoomId = roomId;
-    localStorage.setItem('examRoomId', roomId);
-    document.querySelectorAll('.pg.active').forEach(p => p.classList.remove('active'));
-    const catTabs  = document.getElementById('catTabs');  if(catTabs)  catTabs.style.display  = 'none';
-    const setWrap  = document.getElementById('setSearchWrap'); if(setWrap) setWrap.style.display = 'none';
-    const lb       = document.getElementById('loadingBox'); if(lb) lb.style.display = 'none';
-    document.getElementById('pgWaitRoom')?.classList.add('active');
-    if (studentCode) {
-      db.collection('presence').doc(studentCode).set({
-        isOnline: true, studentCode, studentName: studentName||'',
-        currentSection: 'Phòng chờ', examRoomId: roomId,
-        tabHidden: false, lastActive: firebase.firestore.FieldValue.serverTimestamp(),
-        _clientTime: Date.now()
-      }, { merge: true }).catch(()=>{});
-    }
-    try {
-      const roomDoc = await db.collection('examRooms').doc(roomId).get();
-      if (!roomDoc.exists) { _showWaitError('Phòng thi không tồn tại!'); return; }
-      _waitRoomData = { id: roomDoc.id, ...roomDoc.data() };
-    } catch(e) { _showWaitError('Không thể tải phòng thi: ' + (e.message||e.code)); return; }
-    localStorage.setItem('examRoomTitle',   _waitRoomData.title   || '');
-    localStorage.setItem('examRoomSetName', _waitRoomData.setName || '');
-    const fmt = ts => ts?.toDate ? ts.toDate().toLocaleString('vi-VN',{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit',year:'numeric'}) : '—';
-    const el = id => document.getElementById(id);
-    if(el('wrRoomTitle')) el('wrRoomTitle').textContent = _waitRoomData.title || 'Phòng thi';
-    if(el('wrRoomMeta'))  el('wrRoomMeta').innerHTML   =
-      `📄 ${esc(_waitRoomData.setName||_waitRoomData.setCode||'—')}` +
-      `<br>⏰ ${fmt(_waitRoomData.startAt)} &nbsp;→&nbsp; ${fmt(_waitRoomData.endAt)}`;
-    if(el('wrStudentName')) el('wrStudentName').textContent = '👤 ' + (studentName||studentCode||'—');
-    if(el('wrStudentCode')) el('wrStudentCode').textContent = '🪪 Mã HV: ' + (studentCode||'—');
-    if(el('wrLoadingPanel')) el('wrLoadingPanel').style.display = 'none';
-    _startWaitRoomMonitor();
-  }
+    document.querySelectorAll('.pg.active').forEach(page => page.classList.remove('active'));
+    document.getElementById('pgWaitRoom').classList.add('active');
+    document.getElementById('wrStudentName').textContent = '👤 ' + (studentName || studentCode || '—');
+    document.getElementById('wrStudentCode').textContent = '🪪 Mã HV: ' + (studentCode || '—');
 
-  function _startWaitRoomMonitor() {
-    if (!_waitRoomId || !db) return;
-    if (_waitRoomUnsub) { _waitRoomUnsub(); _waitRoomUnsub = null; }
-    UnsubManager.add('waitRoom', db.collection('examRooms').doc(_waitRoomId).onSnapshot(snap => {
-      if (!snap.exists) return;
-      _waitRoomData = { id: snap.id, ...snap.data() };
-      const status  = _waitRoomData.status;
-      const signal  = _waitRoomData.roomSignal;
-      if (signal?.type === 'room_closed' && examStartTime && !examSubmitted) {
-        const signalAt = signal.at?.toDate ? signal.at.toDate() : new Date(signal.at);
-        if (Date.now() - signalAt.getTime() < 30000) {
-          _handleRoomClosed(signal.message || 'Giám thị đã đóng phòng thi. Bài thi của bạn được nộp tự động.');
+    try {
+      await ensureAuth();
+      const ref = db.collection('examRooms').doc(roomId);
+      const registration = await ref.collection('registrations').doc(studentCode).get({ source: 'server' });
+      if (!registration.exists) {
+        _showWaitError('Bạn cần đăng ký phòng thi trước khi vào làm bài.');
+        return;
+      }
+
+      UnsubManager.add('waitRoom', ref.onSnapshot(snap => {
+        if (!snap.exists) {
+          _showWaitError('Phòng thi không tồn tại.');
           return;
         }
+        _waitRoomData = { ...snap.data(), id: snap.id };
+        const room = _waitRoomData;
+        document.getElementById('wrRoomTitle').textContent = room.title || 'Phòng thi';
+        const format = value => new Date(roomTimestampMillis(value)).toLocaleString('vi-VN');
+        document.getElementById('wrRoomMeta').textContent =
+          (room.setName || room.setCode || '—') + ' · ' + format(room.startAt) + ' → ' + format(room.endAt);
+        if (_waitCdInterval === null) _waitCdInterval = setInterval(_tickWaitRoom, 200);
+        _tickWaitRoom();
+      }, error => _showWaitError('Không thể theo dõi phòng thi: ' + (error.message || error.code))));
+    } catch (error) {
+      _showWaitError('Không thể tải phòng thi: ' + (error.message || error.code));
+    }
+  }
+
+  function _showWaitPanel(activePanel) {
+    for (const id of ['wrLoadingPanel', 'wrCountdownPanel', 'wrOpeningPanel', 'wrErrorPanel']) {
+      document.getElementById(id).style.display = id === activePanel ? 'block' : 'none';
+    }
+  }
+
+  function _canJoinRoom(room) {
+    return matchesRoomEligibility(room, {
+      specific: studentCode, course: studentCrs, object: studentObj, unit: studentUnit
+    });
+  }
+
+  function _tickWaitRoom() {
+    if (!_waitRoomData || _waitRoomFailed || examStartTime) return;
+    const now = Date.now();
+    const status = getRoomEntryStatus(_waitRoomData, now);
+    if (ROOM_ENTRY_MESSAGES[status]) {
+      _showWaitError(ROOM_ENTRY_MESSAGES[status]);
+      return;
+    }
+    if (!_canJoinRoom(_waitRoomData)) {
+      _showWaitError('Bạn không thuộc đối tượng tham gia phòng thi này.');
+      return;
+    }
+    if (_enteringExam) return;
+
+    const banner = document.getElementById('wrBanner');
+    if (status === 'scheduled') {
+      _openingDeadline = null;
+      _showWaitPanel('wrCountdownPanel');
+      banner.style.background = 'linear-gradient(135deg,#1d3557,#264a8a,#2a9d8f)';
+      const startAt = roomTimestampMillis(_waitRoomData.startAt);
+      const seconds = Math.ceil((startAt - now) / 1000);
+      const time = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+      document.getElementById('wrCountdownDisplay').textContent =
+        time.map(value => String(value).padStart(2, '0')).join(':');
+      document.getElementById('wrCountdownDate').textContent = 'Giờ mở ' + new Date(startAt).toLocaleString('vi-VN');
+      return;
+    }
+
+    if (_openingDeadline === null) {
+      _openingDeadline = now + ROOM_OPEN_COUNTDOWN_MS;
+      _showWaitPanel('wrOpeningPanel');
+      banner.style.background = 'linear-gradient(135deg,#198754,#0d6efd)';
+    }
+    const remaining = Math.max(0, _openingDeadline - now);
+    document.getElementById('wrOpeningCountdown').textContent = Math.ceil(remaining / 1000);
+    document.getElementById('wrOpeningBar').style.width = (remaining / ROOM_OPEN_COUNTDOWN_MS * 100) + '%';
+    if (remaining === 0) _enterExamNow();
+  }
+
+  async function _enterExamNow() {
+    if (_enteringExam || _waitRoomFailed || _openingDeadline === null || Date.now() < _openingDeadline) return;
+    _enteringExam = true;
+    _showWaitPanel('wrLoadingPanel');
+
+    try {
+      const ref = db.collection('examRooms').doc(_waitRoomId);
+      const [snap, registration] = await Promise.all([
+        ref.get({ source: 'server' }),
+        ref.collection('registrations').doc(studentCode).get({ source: 'server' })
+      ]);
+      if (_waitRoomFailed) return;
+      if (!snap.exists) throw new Error('Phòng thi không tồn tại.');
+      if (!registration.exists) throw new Error('Bạn cần đăng ký phòng thi trước khi vào làm bài.');
+
+      const room = { ...snap.data(), id: snap.id };
+      _waitRoomData = room;
+      const status = getRoomEntryStatus(room);
+      if (ROOM_ENTRY_MESSAGES[status]) throw new Error(ROOM_ENTRY_MESSAGES[status]);
+      if (!_canJoinRoom(room)) throw new Error('Bạn không thuộc đối tượng tham gia phòng thi này.');
+      if (status === 'scheduled') return;
+
+      const setCode = room.setCode;
+      if (!setCode) throw new Error('Phòng thi chưa được gán đề thi.');
+      const setRef = db.collection('questionSets');
+      let setSnap = await setRef.doc(setCode).get({ source: 'server' }).catch(() => null);
+      if (!setSnap?.exists) {
+        const matches = await setRef.where('status', '==', 'active').where('code', '==', setCode)
+          .limit(1).get({ source: 'server' });
+        setSnap = matches.docs[0];
       }
-      if (status === 'open' && !_openingStarted) {
-        if (_waitCdInterval) { clearInterval(_waitCdInterval); _waitCdInterval = null; }
-        _showOpeningCountdown();
-      } else if (status === 'scheduled' && !_openingStarted && !_waitCdInterval) {
-        _startPreOpenCountdown(_waitRoomData.startAt);
-      } else if (status === 'closed' && !examStartTime) {
-        if (_waitCdInterval) { clearInterval(_waitCdInterval); _waitCdInterval = null; }
-        if (_openingCdTimer) { clearInterval(_openingCdTimer); _openingCdTimer = null; }
-        _showWaitError('Phòng thi đã đóng hoặc kết thúc.');
+      if (!setSnap?.exists) throw new Error('Không tìm thấy đề thi của phòng.');
+      const set = { ...setSnap.data(), id: setSnap.id };
+      const prepared = await prepareExamAttempt(set, 45);
+      if (_waitRoomFailed) return;
+      if (getRoomEntryStatus(_waitRoomData) !== 'open' || _waitRoomData.setCode !== setCode) return;
+
+      startExamAttempt(prepared, roomTimestampMillis(_waitRoomData.endAt));
+
+      clearInterval(_waitCdInterval);
+      _waitCdInterval = null;
+      UnsubManager.remove('waitRoom');
+      document.getElementById('pgWaitRoom').classList.remove('active');
+      document.getElementById('pgExam').classList.add('active');
+      document.getElementById('examSetName').textContent = set.name || set.title || 'Đề thi';
+      renderQuestion(0);
+      buildQmap();
+      updateQmap();
+      startExamPresence();
+    } catch (error) {
+      _showWaitError(error.message || 'Không thể tải đề thi. Vui lòng vào lại phòng.');
+    } finally {
+      _enteringExam = false;
+      if (!examStartTime && !_waitRoomFailed) {
+        _openingDeadline = null;
+        _tickWaitRoom();
       }
-    }, err => {
-      if (_waitRoomData?.status === 'open' && !_openingStarted) _showOpeningCountdown();
-      else if (_waitRoomData?.startAt && !_openingStarted && !_waitCdInterval) _startPreOpenCountdown(_waitRoomData.startAt);
-    }));
+    }
   }
 
   function _handleRoomClosed(message) {
@@ -2292,169 +2445,25 @@
       const bar = document.getElementById('roomClosedBar');
       if (bar) { bar.style.transition = 'width 3s linear'; bar.style.width = '0%'; }
     }, 100);
+    const submission = submitExam(true);
     setTimeout(async () => {
-      await submitExam(true);
+      await submission;
       setTimeout(() => {
-        const roomId = _waitRoomId || localStorage.getItem('examRoomId');
-        if (roomId) {
-          location.href = 'test.html?roomId=' + roomId;
-        } else {
-          location.href = 'test.html';
-        }
+        location.href = _waitRoomId
+          ? 'test.html?' + new URLSearchParams({ roomId: _waitRoomId }).toString()
+          : 'test.html';
       }, 3000);
     }, 3200);
   }
 
-  function _startPreOpenCountdown(startAtTs) {
-    if (_waitCdInterval) return;
-    const el = id => document.getElementById(id);
-    if(el('wrLoadingPanel'))   el('wrLoadingPanel').style.display   = 'none';
-    if(el('wrCountdownPanel')) el('wrCountdownPanel').style.display = 'block';
-    if(el('wrOpeningPanel'))   el('wrOpeningPanel').style.display   = 'none';
-    const startDate = startAtTs?.toDate ? startAtTs.toDate() : new Date(startAtTs);
-    if(el('wrCountdownDate')) el('wrCountdownDate').textContent =
-      'Gio mo: ' + startDate.toLocaleString('vi-VN',{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit',year:'numeric'});
-    const tick = () => {
-      const diff = Math.max(0, Math.floor((startDate.getTime() - Date.now()) / 1000));
-      const h = Math.floor(diff / 3600);
-      const m = Math.floor((diff % 3600) / 60);
-      const s = diff % 60;
-      if(el('wrCountdownDisplay'))
-        el('wrCountdownDisplay').textContent =
-          String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
-      if (diff <= 0) {
-        clearInterval(_waitCdInterval);
-        _waitCdInterval = null;
-        if (!_openingStarted) _showOpeningCountdown();
-      }
-    };
-    tick();
-    _waitCdInterval = setInterval(tick, 1000);
-  }
-
-  function _showOpeningCountdown() {
-    if (_openingStarted) return;
-    _openingStarted = true;
-    const el = id => document.getElementById(id);
-    if(el('wrCountdownPanel')) el('wrCountdownPanel').style.display = 'none';
-    if(el('wrOpeningPanel'))   el('wrOpeningPanel').style.display   = 'block';
-    if(el('wrLoadingPanel'))   el('wrLoadingPanel').style.display   = 'none';
-    const banner = el('wrBanner');
-    if (banner) banner.style.background = 'linear-gradient(135deg,#198754,#0d6efd)';
-    let sec = 10;
-    const cdEl  = el('wrOpeningCountdown');
-    const barEl = el('wrOpeningBar');
-    if (cdEl) cdEl.textContent = sec;
-    if (barEl) {
-      barEl.style.transition = 'none';
-      barEl.style.width = '100%';
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        barEl.style.transition = 'width 10s linear';
-        barEl.style.width = '0%';
-      }));
-    }
-    _openingCdTimer = setInterval(() => {
-      sec--;
-      if (cdEl) cdEl.textContent = Math.max(0, sec);
-      if (sec <= 0) {
-        clearInterval(_openingCdTimer);
-        _openingCdTimer = null;
-        _enterExamNow();
-      }
-    }, 1000);
-  }
-
-  let _enteringExam = false;
-  function _enterExamNow() {
-    if (_enteringExam) return;
-    _enteringExam = true;
-    if (_openingCdTimer) { clearInterval(_openingCdTimer); _openingCdTimer = null; }
-    const btn = document.getElementById('wrEnterBtn');
-    if (btn) { btn.disabled = true; btn.textContent = 'Dang vao thi...'; btn.style.opacity = '.7'; }
-    _autoStartRoomExam();
-  }
-
-  async function _autoStartRoomExam() {
-    if (!_waitRoomData) return;
-    const setCode = _waitRoomData.setCode;
-    if (!setCode) { _showWaitError('Phòng thi chưa được gán đề thi!'); return; }
-    const overlay = document.getElementById('startOverlay');
-    const msg     = document.getElementById('startMsg');
-    if (overlay) overlay.classList.add('show');
-    if (msg) msg.textContent = 'Đang tải đề thi...';
-    try {
-      let set = allSets.find(s => (s.code||s.id) === setCode);
-      if (!set) {
-        if (msg) msg.textContent = 'Đang tải thông tin bộ đề...';
-        const snap1 = await db.collection('questionSets').doc(setCode).get();
-        if (snap1.exists) {
-          set = { id: snap1.id, ...snap1.data() };
-        } else {
-          const snap2 = await db.collection('questionSets').where('code','==',setCode).limit(1).get();
-          if (!snap2.empty) set = { id: snap2.docs[0].id, ...snap2.docs[0].data() };
-        }
-      }
-      if (!set) throw new Error('Không tìm thấy đề thi: ' + setCode);
-      selectedSet = set;
-      if (_waitRoomUnsub) { _waitRoomUnsub(); _waitRoomUnsub = null; }
-      if (msg) msg.textContent = 'Đang tải câu hỏi...';
-      questions    = await loadQuestionsForSet(set);
-      userAnswers  = new Array(questions.length).fill(null);
-      currentIdx   = 0;
-      examStartTime = new Date();
-      examSubmitted = false;
-      const examDurationSec = (set.examTime || set.duration || set.timeLimit || 45) * 60;
-      const endAtDate = _waitRoomData?.endAt?.toDate ? _waitRoomData.endAt.toDate() : null;
-      if (endAtDate) {
-        const remainSec = Math.floor((endAtDate.getTime() - Date.now()) / 1000);
-        timerSec = Math.max(10, Math.min(examDurationSec, remainSec));
-      } else {
-        timerSec = examDurationSec;
-      }
-      document.querySelectorAll('.pg').forEach(p => p.classList.remove('active'));
-      document.getElementById('pgExam')?.classList.add('active');
-      const snEl = document.getElementById('examSetName');
-      if (snEl) snEl.textContent = set.name || set.title || 'Đề thi';
-      renderQuestion(0);
-      buildQmap();
-      updateQmap();
-      startTimer();
-      if (overlay) overlay.classList.remove('show');
-      if (IS_STUDENT && db && studentCode) {
-        db.collection('presence').doc(studentCode).set({
-          isOnline: true,
-          studentCode,
-          studentName: studentName || '',
-          userType: 'student',
-          currentSection: 'Đang thi',
-          examRoomId: _waitRoomId,
-          examSetCode: set.code || set.id || '',
-          examSetName: set.name || set.title || '',
-          totalQuestions: questions.length,
-          answeredCount: 0,
-          timeRemaining: timerSec,
-          tabHidden: false,
-          examStartTime: firebase.firestore.FieldValue.serverTimestamp(),
-          lastActive: firebase.firestore.FieldValue.serverTimestamp(),
-          _clientTime: Date.now()
-        }, { merge: true }).catch(()=>{});
-      }
-      if (IS_STUDENT) startExamPresence();
-    } catch(e) {
-      if (overlay) overlay.classList.remove('show');
-      _showWaitError('Lỗi khi tải đề thi: ' + (e.message || e.code));
-    }
-  }
-
-  function _showWaitError(msg) {
-    const pg = document.getElementById('pgWaitRoom');
-    if (!pg) return;
-    pg.innerHTML = `<div style="max-width:440px;margin:60px auto;text-align:center;padding:20px;">
-      <div style="font-size:52px;margin-bottom:16px;">⚠️</div>
-      <div style="font-size:18px;font-weight:800;color:#dc3545;margin-bottom:10px;">Không thể vào phòng thi</div>
-      <div style="font-size:14px;color:#636e72;margin-bottom:24px;line-height:1.7;">${esc(msg)}</div>
-      <button onclick="location.href='test.html'" style="padding:10px 28px;background:#0d6efd;color:white;border:none;border-radius:10px;font-size:14px;font-weight:700;cursor:pointer;">⬅ Quay lại</button>
-    </div>`;
+  function _showWaitError(message) {
+    _waitRoomFailed = true;
+    clearInterval(_waitCdInterval);
+    _waitCdInterval = null;
+    _openingDeadline = null;
+    UnsubManager.remove('waitRoom');
+    document.getElementById('wrErrorMsg').textContent = message;
+    _showWaitPanel('wrErrorPanel');
   }
   </script>
 </body>
