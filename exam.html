@@ -11,6 +11,8 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="room-timing.js"></script>
+<script src="exam-scoring.js"></script>
 <style>
 /* ===== RESET & BASE ===== */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -539,7 +541,7 @@ header { padding-top: env(safe-area-inset-top); }
 
 <div id="waitingRoomOverlay" class="change-pw-overlay" style="display:none; position:fixed; inset:0; background: #fff; z-index:100000; overflow-y:auto;">
   <div style="text-align: center; width: 100%; padding: 40px 20px;">
-    <h1 id="waitingRoomTitle" style="color: var(--blue); font-size: 28px; margin-bottom:10px;">Đang tải phòng thi...</h1>
+    <h1 id="legacyWaitingRoomTitle" style="color: var(--blue); font-size: 28px; margin-bottom:10px;">Đang tải phòng thi...</h1>
     <div id="waitingRoomRules" style="margin: 20px auto; max-width: 600px; padding: 20px; background: #f8f9fa; border-radius: 12px; text-align: left; font-size: 14px; border: 1px solid #eee; line-height: 1.6;"></div>
     
     <div style="margin: 50px 0;">
@@ -1457,11 +1459,12 @@ function renderExamResults(snap) {
       const ts = d.timestamp?.toDate ? d.timestamp.toDate() : new Date();
       const correct = d.correctCount ?? d.score ?? 0;
       const total = d.totalQuestions || 0;
+      const grade = Number.isFinite(d.gradingResult?.points) ? formatExamPoints(d.gradingResult.points) : '';
       return `<tr>
         <td>${i + 1}</td>
         <td>${fmtDateTime(ts)}</td>
         <td>${d.setName || d.setCode || '—'}</td>
-        <td><b style="color:${d.passed ? 'var(--green)' : 'var(--red)'}">${correct}/${total}</b></td>
+        <td><b style="color:${d.passed ? 'var(--green)' : 'var(--red)'}">${correct}/${total}</b>${grade ? `<br><small>Điểm ${grade}</small>` : ''}</td>
         <td class="${d.passed ? 'pass' : 'fail'}">${d.passed ? '✓ ĐẠT' : '✗ KHÔNG ĐẠT'}</td>
       </tr>`;
     }).join('');
@@ -1822,6 +1825,7 @@ function startPresence() {
 // =====================================================================
 let _activeRoom = null, _roomUnsub = null, _roomRegUnsub = null;
 let _roomWaitUnsub = null, _roomCdInterval = null, _inviteTimeout = null;
+let _waitingRoom = null, _invitedRoom = null, _joiningWaitRoom = false, _navigatingToExam = false;
 let _eligibleRoomsList = []; // Mảng lưu các phòng thi hợp lệ
 
 function startExamRoomListener() {
@@ -1923,13 +1927,11 @@ function hideRoomsPage() {
 }
 
 let _currentRoomSub = null;
-let _currentPresenceSub = null;
 let _autoEnterTimer = null;
 
 async function focusAndEnterRoom(roomId) {
-    // Tìm phòng trong danh sách hợp lệ đã lưu
-    const roomCache = _eligibleRoomsList.find(r => r.id === roomId);
-    if (roomCache) _activeRoom = roomCache;
+    closeRoomDetail();
+    _activeRoom = _eligibleRoomsList.find(r => r.id === roomId) || null;
 
     const modal = document.getElementById('roomDetailModal');
     if (!modal) return;
@@ -1937,9 +1939,12 @@ async function focusAndEnterRoom(roomId) {
 
     updateUserPresence('Đang xem phòng: ' + roomId, roomId);
 
-    if (_currentRoomSub) { try { _currentRoomSub(); } catch(_) {} }
     _currentRoomSub = db.collection('examRooms').doc(roomId).onSnapshot(doc => {
-        if (!doc.exists) return;
+        clearTimeout(_autoEnterTimer);
+        if (!doc.exists) {
+            document.getElementById('md_actions').textContent = 'Phòng thi không còn tồn tại.';
+            return;
+        }
         const room = { id: doc.id, ...doc.data() };
         _activeRoom = room; // Cập nhật _activeRoom với dữ liệu mới nhất
 
@@ -1969,7 +1974,7 @@ async function focusAndEnterRoom(roomId) {
 
             const myReg = rSnap.docs.find(d => d.id === studentCode);
             renderActionButtons(room, !!myReg);
-            startAutoEnterTimer(room);
+            startAutoEnterTimer(room, Boolean(myReg));
           }, () => {}));
     }, err => console.warn('focusAndEnterRoom lỗi:', err.code));
 }
@@ -1977,39 +1982,31 @@ function renderActionButtons(room, isRegistered) {
     const container = document.getElementById('md_actions');
     if (!container) return;
     container.innerHTML = '';
+    const status = getRoomEntryStatus(room);
+    const message = ROOM_ENTRY_MESSAGES[status];
+    if (message) {
+        container.textContent = message;
+        return;
+    }
     if (!isRegistered) {
         container.innerHTML = `
-            <button onclick="registerForRoom('${room.id}')" style="width:100%;background:linear-gradient(135deg,#2a9d8f,#1a7a6e);color:white;padding:14px;border:none;border-radius:10px;font-weight:700;cursor:pointer;font-size:15px;">
+            <button onclick="registerForRoom('${room.id}')" style="width:100%;background:linear-gradient(135deg,#2a9d8f,#1a7a6e);color:white;padding:14px;border:none;border-radius:10px;cursor:pointer;font-size:15px;font-weight:700;">
                 📝 Đăng ký tham gia kiểm tra
             </button>`;
-    } else {
-        const isOpen = room.status === 'open';
-        const now = new Date();
-        const startTime = room.startAt?.toDate ? room.startAt.toDate() : new Date(room.startAt);
-
-        // Kiểm tra đã quá thời gian cho vào muộn
-        if (isOpen && room.lateEntryMinutes) {
-            const deadline = new Date(startTime.getTime() + room.lateEntryMinutes * 60000);
-            if (now > deadline) {
-                container.innerHTML = `
-                    <div style="text-align:center;color:#2a9d8f;font-weight:bold;margin-bottom:8px;">✅ Bạn đã đăng ký tham gia</div>
-                    <div style="background:#fee2e2;border:1.5px solid #fca5a5;border-radius:10px;padding:14px;text-align:center;color:#991b1b;font-weight:700;font-size:14px;">
-                        ⛔ Đã quá thời gian cho vào thi muộn<br>
-                        <span style="font-size:12px;font-weight:500;">Thời gian vào muộn tối đa: ${room.lateEntryMinutes} phút</span>
-                    </div>`;
-                return;
-            }
-        }
-
-        container.innerHTML = `
-            <div style="text-align:center;color:#2a9d8f;font-weight:bold;margin-bottom:8px;">✅ Bạn đã đăng ký tham gia</div>
-            ${isOpen && room.lateEntryMinutes ? `<div style="background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:8px 12px;margin-bottom:8px;font-size:12px;color:#856404;text-align:center;">⏰ Vào muộn được phép — còn ${room.lateEntryMinutes} phút kể từ giờ mở</div>` : ''}
-            <button onclick="enterWaitingRoomFromModal()" style="width:100%;background:linear-gradient(135deg,${isOpen ? '#dc3545,#a02535' : '#1d3557,#264a8a'});color:white;padding:14px;border:none;border-radius:10px;font-weight:700;cursor:pointer;font-size:15px;box-shadow:0 4px 14px rgba(0,0,0,.2);">
-                ${isOpen ? '🚀 Vào thi ngay!' : '🚪 Vào phòng chờ'}
-            </button>`;
+        return;
     }
+    const isOpen = status === 'open';
+    container.innerHTML = `
+        <div style="text-align:center;color:#2a9d8f;font-weight:bold;margin-bottom:8px;">✅ Bạn đã đăng ký tham gia</div>
+        <button onclick="enterWaitingRoomFromModal()" style="width:100%;background:linear-gradient(135deg,${isOpen ? '#dc3545,#a02535' : '#1d3557,#264a8a'});color:white;padding:14px;border:none;border-radius:10px;cursor:pointer;font-size:15px;font-weight:700;">
+            ${isOpen ? '🚀 Vào phòng thi' : '🚪 Vào phòng chờ'}
+        </button>`;
 }
-function enterWaitingRoomFromModal() { closeRoomDetail(); enterWaitingRoom(); }
+function enterWaitingRoomFromModal() {
+    const room = _activeRoom;
+    closeRoomDetail();
+    enterWaitingRoom(room);
+}
 function updateUserPresence(status, roomId = null) {
     if (!db || !studentCode) return;
     const presId = localStorage.getItem('studentId') || studentCode;
@@ -2039,63 +2036,38 @@ async function registerForRoom(roomId) {
     }
 }
 
-// Logic Tự động vào bài thi
-function startAutoEnterTimer(room) {
+function startAutoEnterTimer(room, isRegistered) {
+    clearTimeout(_autoEnterTimer);
+    if (!isRegistered || !_checkEligibility(room) || _activeRoom?.id !== room.id) return;
+    if (document.getElementById('roomDetailModal')?.style.display !== 'flex') return;
+
     const now = Date.now();
-    const startTime = room.startAt.toDate().getTime();
-    
-    // Nếu đã quá giờ thi và phòng đang mở -> Vào luôn
-    if (now >= startTime && room.status === 'open') {
-        goToExam(room.setCode);
-        return;
+    const status = getRoomEntryStatus(room, now);
+    if (status === 'open') {
+        startExamFromRoom(room);
+    } else if (status === 'scheduled') {
+        const delay = Math.min(roomTimestampMillis(room.startAt) - now, 2147483647);
+        _autoEnterTimer = setTimeout(() => startAutoEnterTimer(room, isRegistered), delay);
     }
-
-    // Nếu chưa đến giờ, đặt lịch tự động chuyển trang
-    if (startTime > now) {
-        const diff = startTime - now;
-        _autoEnterTimer = setTimeout(() => {
-            // Kiểm tra lại trạng thái phòng trước khi vào
-            db.collection('examRooms').doc(room.id).get().then(doc => {
-                if (doc.data().status === 'open') {
-                    goToExam(room.setCode);
-                } else {
-                    showToast("Giám thị chưa mở đề, vui lòng đợi trong giây lát...", "warning");
-                }
-            });
-        }, diff);
-    }
-}
-
-function goToExam(setCode) {
-    showToast("🔔 Đến giờ thi! Đang tự động vào bài...", "success");
-    setTimeout(() => {
-        if (_activeRoom) {
-            startExamFromRoom(); // dùng hàm chuẩn để lưu đầy đủ localStorage
-        } else {
-            localStorage.setItem('examRoomSetCode', setCode || '');
-            location.href = 'test.html';
-        }
-        closeRoomDetail();
-    }, 1500);
 }
 
 function closeRoomDetail() {
-    const m = document.getElementById('roomDetailModal');
-    if (m) m.style.display = 'none';
-    if (_currentRoomSub) { try { _currentRoomSub(); } catch(_) {} _currentRoomSub = null; }
-    if (_currentPresenceSub) { try { _currentPresenceSub(); } catch(_) {} _currentPresenceSub = null; }
-    if (_autoEnterTimer) { clearTimeout(_autoEnterTimer); _autoEnterTimer = null; }
+    const modal = document.getElementById('roomDetailModal');
+    if (modal) modal.style.display = 'none';
+    if (_currentRoomSub) { _currentRoomSub(); _currentRoomSub = null; }
+    UnsubManager.remove('roomDetail_waiting');
+    UnsubManager.remove('roomDetail_reg');
+    clearTimeout(_autoEnterTimer);
+    _autoEnterTimer = null;
 }
+
 function _checkEligibility(room) {
-  if (!room.eligibility || room.eligibility.type === 'all') return true;
-  const { type, values } = room.eligibility;
-  const map = {
-    specific: studentCode || '',
-    course: localStorage.getItem('studentCourse') || '',
-    object: localStorage.getItem('studentObject') || '',
-    unit: localStorage.getItem('studentUnit') || ''
-  };
-  return (values || []).includes(map[type] || '');
+    return matchesRoomEligibility(room, {
+        specific: studentCode,
+        course: localStorage.getItem('studentCourse') || '',
+        object: localStorage.getItem('studentObject') || '',
+        unit: localStorage.getItem('studentUnit') || ''
+    });
 }
 
 function _fmt(ts) {
@@ -2203,22 +2175,6 @@ function _startRegListener(roomId) {
     }, () => {});
 }
 
-function _startRoomCountdown(room) {
-  if (_roomCdInterval) clearInterval(_roomCdInterval);
-  const cdEl = document.getElementById('roomCdTime');
-  const lbl = document.getElementById('roomCdLabel');
-  function tick() {
-    const now = Date.now();
-    const diff = room.status === 'open'
-      ? room.endAt.toDate().getTime() - now
-      : room.startAt.toDate().getTime() - now;
-    if (lbl) lbl.textContent = room.status === 'open' ? 'Thời gian còn lại' : 'Đếm ngược đến giờ thi';
-    if (cdEl) cdEl.textContent = diff > 0 ? _fmtMs(diff) : (room.status === 'open' ? 'Hết giờ' : 'Đang mở...');
-  }
-  tick();
-  _roomCdInterval = setInterval(tick, 1000);
-}
-
 function _scheduleInvite(room) {
   if (_inviteTimeout) clearTimeout(_inviteTimeout);
   if (room.status !== 'scheduled' || !studentCode) return;
@@ -2228,6 +2184,7 @@ function _scheduleInvite(room) {
       const delay = room.startAt.toDate().getTime() - 5 * 60000 - Date.now();
       if (delay > 0 && delay < 6 * 60000) {
         _inviteTimeout = setTimeout(() => {
+          _invitedRoom = room;
           const msgEl = document.getElementById('inviteMsg');
           if (msgEl) msgEl.textContent = '"' + (room.title||'Phòng thi') + '" bắt đầu sau 5 phút. Hãy vào phòng chờ ngay!';
           const overlay = document.getElementById('examInviteOverlay');
@@ -2238,180 +2195,129 @@ function _scheduleInvite(room) {
 }
 
 function acceptExamInvite() {
-  const overlay = document.getElementById('examInviteOverlay');
-  if (overlay) overlay.classList.remove('show');
-  enterWaitingRoom();
+  document.getElementById('examInviteOverlay')?.classList.remove('show');
+  enterWaitingRoom(_invitedRoom);
 }
 
-async function enterWaitingRoom() {
-  if (!_activeRoom || !studentCode) return;
+async function enterWaitingRoom(room) {
+  if (!room || !studentCode || _joiningWaitRoom || _waitingRoom || isKicked) return;
+  const message = ROOM_ENTRY_MESSAGES[getRoomEntryStatus(room)];
+  if (message || !_checkEligibility(room)) {
+    alert(message || 'Bạn không thuộc đối tượng tham gia phòng thi này.');
+    return;
+  }
+
+  _joiningWaitRoom = true;
   try {
-    await db.collection('examRooms').doc(_activeRoom.id).collection('registrations').doc(studentCode)
-      .update({ inWaitingRoom: true, enteredAt: firebase.firestore.FieldValue.serverTimestamp() });
-    await db.collection('examRooms').doc(_activeRoom.id).collection('waitingRoom').doc(studentCode)
-      .set({ studentCode, studentName: localStorage.getItem('studentName') || studentCode, joinedAt: firebase.firestore.FieldValue.serverTimestamp() });
-    _showWaitingRoom(_activeRoom);
-  } catch(e) { alert('Lỗi vào phòng chờ: ' + e.message); }
+    const ref = db.collection('examRooms').doc(room.id);
+    const time = firebase.firestore.FieldValue.serverTimestamp();
+    const batch = db.batch();
+    batch.update(ref.collection('registrations').doc(studentCode), { inWaitingRoom: true, enteredAt: time });
+    batch.set(ref.collection('waitingRoom').doc(studentCode), {
+      studentCode, studentName: localStorage.getItem('studentName') || studentCode, joinedAt: time
+    });
+    await batch.commit();
+    if (!isKicked) _showWaitingRoom(room);
+  } catch (error) {
+    alert('Lỗi vào phòng chờ: ' + error.message);
+  } finally {
+    _joiningWaitRoom = false;
+  }
 }
 
 function _showWaitingRoom(room) {
-  const titleEl = document.getElementById('waitingRoomTitle');
-  if (titleEl) titleEl.textContent = room.title || '';
-  
-  const rulesEl = document.getElementById('waitingRules');
-  if (rulesEl) {
-    const defaultRules = '• Không sử dụng tài liệu trong khi thi.\n• Không nhờ người khác làm hộ.\n• Nộp bài đúng thời gian quy định.\n• Vi phạm sẽ bị hủy kết quả.';
-    rulesEl.innerHTML = (room.rules || defaultRules)
-      .split('\n').map(l => `<p style="margin:2px 0">${l}</p>`).join('');
-  }
-  
-  const cdEl = document.getElementById('wcdTime');
-  const lbl = document.getElementById('wcdLabel');
-  const btn = document.getElementById('wfStartBtn');
-
-  // ── Sửa: gọi _startRegListener để cập nhật số liệu thống kê ──
+  _waitingRoom = room;
+  document.getElementById('waitingRoomTitle').textContent = room.title || '';
+  const rules = document.getElementById('waitingRules');
+  rules.style.whiteSpace = 'pre-line';
+  rules.textContent = room.rules ||
+    '• Không sử dụng tài liệu trong khi thi.\n• Không nhờ người khác làm hộ.\n• Nộp bài đúng thời gian quy định.\n• Vi phạm sẽ bị hủy kết quả.';
+  const time = document.getElementById('wcdTime');
+  const label = document.getElementById('wcdLabel');
+  const startButton = document.getElementById('wfStartBtn');
+  document.getElementById('waitingOverlay').classList.add('show');
+  updateUserPresence('Phòng chờ', room.id);
   _startRegListener(room.id);
-  
-  if (_roomCdInterval) clearInterval(_roomCdInterval);
 
-  let _autoEnteredFromWaiting = false;
-
-  function wTick() {
+  function tick() {
+    if (!_waitingRoom || isKicked) return;
     const now = Date.now();
-    if (room.status === 'open') {
-      const endMs = room.endAt?.toDate ? room.endAt.toDate().getTime() : 0;
-      const diff = endMs - now;
-      if (lbl) lbl.textContent = 'Thời gian còn lại để vào thi';
-      if (cdEl) cdEl.textContent = diff > 0 ? _fmtMs(diff) : 'Đã hết giờ';
-      if (btn) { btn.disabled = false; btn.textContent = '🚀 Bắt đầu làm bài'; }
-      // Kiểm tra quá thời gian vào muộn
-      if (room.lateEntryMinutes && room.startAt) {
-        const startMs = room.startAt.toDate ? room.startAt.toDate().getTime() : 0;
-        const deadline = startMs + room.lateEntryMinutes * 60000;
-        if (now > deadline) {
-          if (btn) { btn.disabled = true; btn.textContent = '⛔ Hết thời gian vào muộn'; }
-        }
-      }
+    const status = getRoomEntryStatus(_waitingRoom, now);
+    const canEnter = status === 'open' && _checkEligibility(_waitingRoom);
+    startButton.disabled = !canEnter;
+    if (canEnter) {
+      label.textContent = 'Đang chuyển đến màn hình đếm ngược';
+      time.textContent = '10 giây';
+      startExamFromRoom(_waitingRoom);
+    } else if (status === 'scheduled') {
+      label.textContent = 'Phòng thi mở sau';
+      time.textContent = _fmtMs(roomTimestampMillis(_waitingRoom.startAt) - now + 999);
     } else {
-      const diff = room.startAt.toDate().getTime() - now;
-      if (lbl) lbl.textContent = 'Thi bắt đầu sau';
-      if (cdEl) cdEl.textContent = diff > 0 ? _fmtMs(diff) : 'Đang mở...';
-      if (btn) {
-        btn.disabled = diff > 0;
-        if (diff <= 0) btn.textContent = '🚀 Vào thi ngay!';
-      }
+      label.textContent = ROOM_ENTRY_MESSAGES[status] || 'Bạn không thuộc đối tượng dự thi.';
+      time.textContent = '—';
     }
   }
-  wTick();
-  _roomCdInterval = setInterval(wTick, 1000);
 
-  // ── Mới: lắng nghe Firestore — khi phòng được mở, tự động vào thi ──
-  let _waitRoomDocUnsub = null;
-  if (_waitRoomDocUnsub) { try { _waitRoomDocUnsub(); } catch(_) {} }
-  _waitRoomDocUnsub = db.collection('examRooms').doc(room.id).onSnapshot(docSnap => {
-    if (!docSnap.exists) return;
-    const updatedRoom = { id: docSnap.id, ...docSnap.data() };
+  const ref = db.collection('examRooms').doc(room.id);
+  UnsubManager.add('waitingRoomDoc', ref.onSnapshot(snap => {
+    if (_waitingRoom?.id !== room.id) return;
+    _waitingRoom = snap.exists ? { ...snap.data(), id: snap.id } : { ...room, status: 'closed' };
+    document.getElementById('waitingRoomTitle').textContent = _waitingRoom.title || '';
+    tick();
+  }, error => console.warn('Lỗi theo dõi phòng chờ:', error.code)));
 
-    if (updatedRoom.status === 'open' && room.status !== 'open' && !_autoEnteredFromWaiting) {
-      // Cập nhật room object để tick hiển thị đúng
-      room.status = 'open';
-      room.endAt = updatedRoom.endAt;
-      wTick();
-
-      // Kiểm tra đăng ký + thời gian vào muộn trước khi tự động vào
-      const now2 = Date.now();
-      const startMs = updatedRoom.startAt?.toDate ? updatedRoom.startAt.toDate().getTime() : 0;
-      const deadline = updatedRoom.lateEntryMinutes
-        ? startMs + updatedRoom.lateEntryMinutes * 60000
-        : Infinity;
-
-      if (now2 <= deadline) {
-        _autoEnteredFromWaiting = true;
-        // Thông báo và tự động vào thi sau 2 giây
-        if (cdEl) cdEl.textContent = '🔔 PHÒNG ĐÃ MỞ!';
-        if (lbl) lbl.textContent = 'Tự động vào thi sau 3 giây...';
-        if (btn) { btn.disabled = false; btn.textContent = '🚀 Vào thi ngay!'; }
-        setTimeout(() => {
-          if (_waitRoomDocUnsub) { try { _waitRoomDocUnsub(); } catch(_) {} }
-          startExamFromRoom();
-        }, 3000);
-      }
-    }
-
-    // Phòng bị đóng trong khi đang chờ
-    if (updatedRoom.status === 'closed' && !_autoEnteredFromWaiting) {
-      if (lbl) lbl.textContent = '⚠️ Phòng thi đã kết thúc';
-      if (cdEl) cdEl.textContent = '——';
-      if (btn) { btn.disabled = true; btn.textContent = '🔴 Phòng đã đóng'; }
-    }
+  if (_roomWaitUnsub) _roomWaitUnsub();
+  _roomWaitUnsub = ref.collection('waitingRoom').orderBy('joinedAt', 'asc').onSnapshot(snap => {
+    const list = document.getElementById('wuserList');
+    document.getElementById('wuCount').textContent = snap.size;
+    list.replaceChildren(...snap.docs.map(doc => {
+      const chip = document.createElement('span');
+      const isMe = doc.id === studentCode;
+      chip.className = isMe ? 'wuser-chip me' : 'wuser-chip';
+      chip.textContent = '👤 ' + (doc.data().studentName || doc.id) + (isMe ? ' (bạn)' : '');
+      return chip;
+    }));
   }, () => {});
 
-  if (_roomWaitUnsub) { try { _roomWaitUnsub(); } catch(_) {} }
-  _roomWaitUnsub = db.collection('examRooms').doc(room.id).collection('waitingRoom')
-    .orderBy('joinedAt', 'asc').onSnapshot(snap => {
-      const countEl = document.getElementById('wuCount');
-      const listEl = document.getElementById('wuserList');
-      if (countEl) countEl.textContent = snap.size;
-      if (listEl) listEl.innerHTML = snap.docs.map(d =>
-        `<span class="wuser-chip ${d.id === studentCode ? 'me' : ''}">👤 ${d.data().studentName || d.id}${d.id === studentCode ? ' (bạn)' : ''}</span>`
-      ).join('');
-    }, () => {});
-  
-  const overlay = document.getElementById('waitingOverlay');
-  if (overlay) overlay.classList.add('show');
+  clearInterval(_roomCdInterval);
+  _roomCdInterval = setInterval(tick, 250);
+  tick();
+}
+
+function stopWaitingRoom() {
+  _waitingRoom = null;
+  UnsubManager.remove('waitingRoomDoc');
+  if (_roomWaitUnsub) { _roomWaitUnsub(); _roomWaitUnsub = null; }
+  if (_roomRegUnsub) { _roomRegUnsub(); _roomRegUnsub = null; }
+  clearInterval(_roomCdInterval);
+  _roomCdInterval = null;
+  document.getElementById('waitingOverlay')?.classList.remove('show');
 }
 
 async function leaveWaitingRoom() {
-  if (_activeRoom && studentCode) {
-    try {
-      await db.collection('examRooms').doc(_activeRoom.id).collection('registrations').doc(studentCode).update({ inWaitingRoom: false });
-      await db.collection('examRooms').doc(_activeRoom.id).collection('waitingRoom').doc(studentCode).delete();
-    } catch(e) {}
+  const room = _waitingRoom;
+  stopWaitingRoom();
+  if (!room || !studentCode) return;
+  try {
+    const ref = db.collection('examRooms').doc(room.id);
+    const batch = db.batch();
+    batch.update(ref.collection('registrations').doc(studentCode), { inWaitingRoom: false });
+    batch.delete(ref.collection('waitingRoom').doc(studentCode));
+    await batch.commit();
+    updateUserPresence('Sảnh phòng thi');
+  } catch (error) {
+    console.warn('Lỗi rời phòng chờ:', error.code);
   }
-  if (_roomWaitUnsub) { try { _roomWaitUnsub(); } catch(_) {} _roomWaitUnsub = null; }
-  if (_roomCdInterval) { clearInterval(_roomCdInterval); _roomCdInterval = null; }
-  const overlay = document.getElementById('waitingOverlay');
-  if (overlay) overlay.classList.remove('show');
-  if (_activeRoom) _startRoomCountdown(_activeRoom);
 }
 
-function startExamFromRoom() {
-  if (!_activeRoom) return;
+function startExamFromRoom(room = _waitingRoom) {
+  if (!room || _navigatingToExam || isKicked || !_checkEligibility(room)) return;
+  if (getRoomEntryStatus(room) !== 'open') return;
 
-  const setCode   = _activeRoom.setCode  || '';
-  const setName   = _activeRoom.setName  || _activeRoom.title || '';
-  const roomId    = _activeRoom.id;
-  const roomTitle = _activeRoom.title || '';
-
-  // ── Lưu đầy đủ thông tin vào localStorage ──
-  localStorage.setItem('examRoomId',      roomId);
-  localStorage.setItem('examRoomSetCode', setCode);
-  localStorage.setItem('examRoomSetName', setName);
-  localStorage.setItem('examRoomTitle',   roomTitle);
-  localStorage.setItem('examAutoStart',   '1');   // cờ để test.html bỏ qua bước chọn đề
-
-  if (_activeRoom.endAt) {
-    const endMs = _activeRoom.endAt.toDate ? _activeRoom.endAt.toDate().getTime() : Number(_activeRoom.endAt);
-    localStorage.setItem('examRoomEndAt', String(endMs));
-  }
-  if (_activeRoom.startAt) {
-    const startMs = _activeRoom.startAt.toDate ? _activeRoom.startAt.toDate().getTime() : Number(_activeRoom.startAt);
-    localStorage.setItem('examRoomStartAt', String(startMs));
-  }
-  if (_activeRoom.durationMinutes) {
-    localStorage.setItem('examRoomDuration', String(_activeRoom.durationMinutes));
-  }
-  if (_activeRoom.passScore !== undefined) {
-    localStorage.setItem('examRoomPassScore', String(_activeRoom.passScore));
-  }
-
-  // ── Chuyển sang test.html với tham số trên URL ──
-  // test.html đọc ?autoStart=1&setCode=XXX để bỏ qua màn chọn đề
-  const params = new URLSearchParams({
-    autoStart: '1',
-    setCode:   setCode,
-    roomId:    roomId,
-  });
+  _navigatingToExam = true;
+  closeRoomDetail();
+  stopWaitingRoom();
+  const params = new URLSearchParams({ roomId: room.id });
   location.href = 'test.html?' + params.toString();
 }
 
