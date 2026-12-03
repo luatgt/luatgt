@@ -1,0 +1,110 @@
+const EXAM_POINT_SCALE = 10;
+const examPointFormatter = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
+
+function parseExamPoints(value) {
+  const text = String(value ?? '').trim();
+  return /^\d{1,2}(?:[.,]\d{1,2})?$/.test(text) ? Number(text.replace(',', '.')) : NaN;
+}
+
+function parseExamTimeLimit(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const parts = /^(\d{1,3})(?::([0-5]\d))?$/.exec(text);
+  return parts ? Number(parts[1]) * 60 + Number(parts[2] || 0) : NaN;
+}
+
+function formatExamPoints(value) {
+  return `${examPointFormatter.format(value)}/${EXAM_POINT_SCALE}`;
+}
+
+function formatExamDuration(seconds) {
+  if (seconds == null || seconds === '') return '—';
+  const total = Number(seconds);
+  if (!Number.isInteger(total) || total < 0) return '—';
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function getExamDurationSeconds(set, defaultMinutes = 19) {
+  const minutes = Number(set.examTime || set.duration || set.timeLimit || defaultMinutes);
+  return Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes * 60) : defaultMinutes * 60;
+}
+
+function getGradedExamLayout(set) {
+  const total = Number(set.totalQuestions || set.questionCount || 0);
+  const criticalCount = Number(set.lietCount ?? set.lietQuestion ?? set.criticalCount ?? set.numLiet ?? 0);
+  const groupDetails = Array.isArray(set.groupDetails) ? set.groupDetails : [];
+  const groupCounts = groupDetails.map(group => Number(group.count ?? group.questionCount ?? 0));
+  const positions = Array.isArray(set.lietPositions) ? set.lietPositions.map(Number) : [];
+
+  if (!Number.isInteger(total) || total <= 0) throw new Error('Hãy nhập tổng số câu của đề thi.');
+  if (!Number.isInteger(criticalCount) || criticalCount < 0 || criticalCount > total) {
+    throw new Error('Số câu liệt phải từ 0 đến tổng số câu của đề.');
+  }
+  const normalCount = total - criticalCount;
+  if (groupCounts.some(count => !Number.isInteger(count) || count < 0) ||
+      (groupCounts.length && groupCounts.reduce((sum, count) => sum + count, 0) !== normalCount)) {
+    throw new Error(`Tổng phân bổ các nhóm phải bằng ${normalCount} câu thường sau khi trừ câu liệt.`);
+  }
+  if (positions.length && (positions.length !== criticalCount || new Set(positions).size !== positions.length ||
+      positions.some(position => !Number.isInteger(position) || position < 1 || position > total))) {
+    throw new Error('Hãy nhập đủ vị trí câu liệt, mỗi vị trí khác nhau và nằm trong đề thi.');
+  }
+  return { total, criticalCount, normalCount, groupCounts, positions };
+}
+
+function validateExamGrading(config, totalQuestions, durationSeconds) {
+  if (config?.enabled !== true) return null;
+  const { passPoints, rules } = config;
+  if (!Number.isFinite(passPoints) || passPoints <= 0 || passPoints > EXAM_POINT_SCALE) {
+    throw new Error('Điểm đạt phải lớn hơn 0 và không vượt quá 10.');
+  }
+  if (!Array.isArray(rules) || rules.length === 0) throw new Error('Hãy thêm ít nhất một quy tắc chấm điểm.');
+
+  const usedConditions = new Set();
+  const checkedRules = rules.map((rule, index) => {
+    const { minCorrect, maxSeconds, points } = rule || {};
+    const row = `Quy tắc ${index + 1}`;
+    if (!Number.isInteger(minCorrect) || minCorrect < 0 || minCorrect > totalQuestions) {
+      throw new Error(`${row} cần số câu đúng tối thiểu từ 0 đến ${totalQuestions}.`);
+    }
+    if (maxSeconds !== null && (!Number.isInteger(maxSeconds) || maxSeconds < 1 || maxSeconds > durationSeconds)) {
+      throw new Error(`${row} cần thời gian tối đa hợp lệ đến ${formatExamDuration(durationSeconds)}. Có thể để trống nếu không giới hạn.`);
+    }
+    if (!Number.isFinite(points) || points < 0 || points > EXAM_POINT_SCALE) {
+      throw new Error(`${row} cần mức điểm từ 0 đến 10.`);
+    }
+    const condition = `${minCorrect}/${maxSeconds}`;
+    if (usedConditions.has(condition)) throw new Error(`${row} bị trùng điều kiện với một quy tắc trước đó.`);
+    usedConditions.add(condition);
+    return { minCorrect, maxSeconds, points };
+  });
+  if (!checkedRules.some(rule => rule.points >= passPoints)) {
+    throw new Error('Cần có ít nhất một quy tắc cho điểm bằng hoặc cao hơn ngưỡng đạt.');
+  }
+  return { enabled: true, passPoints, rules: checkedRules };
+}
+
+function evaluateExamGrading(grading, correct, elapsedMs) {
+  if (!grading) return null;
+  let matchedRule = null;
+  for (const rule of grading.rules) {
+    if (correct >= rule.minCorrect && (rule.maxSeconds === null || elapsedMs <= rule.maxSeconds * 1000) &&
+        (!matchedRule || rule.points > matchedRule.points)) {
+      matchedRule = rule;
+    }
+  }
+  return { points: matchedRule?.points ?? 0, passPoints: grading.passPoints, matchedRule, elapsedMs };
+}
+
+function describeExamGrading(result) {
+  const rule = result?.matchedRule;
+  if (!rule) return 'Bài làm chưa đạt điều kiện của quy tắc nào.';
+  const time = rule.maxSeconds === null ? '' : ` · tối đa ${formatExamDuration(rule.maxSeconds)}`;
+  return `Từ ${rule.minCorrect} câu đúng${time}`;
+}
+
+function normalizeExamAnswer(value, answerCount) {
+  const text = String(value ?? '').trim().toUpperCase();
+  const index = /^[A-E]$/.test(text) ? text.charCodeAt(0) - 64 : /^\d+$/.test(text) ? Number(text) : NaN;
+  return Number.isInteger(index) && index >= 1 && index <= answerCount ? index : null;
+}
