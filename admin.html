@@ -10,6 +10,9 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="qr-code.js"></script>
+<script src="room-timing.js"></script>
+<script src="exam-scoring.js"></script>
 <style>
 :root {
     --bg-main: #f0f2f5;
@@ -1007,6 +1010,17 @@ const LIVE_MONITOR_CSS = `
 
 `;
 
+
+.grading-rule-row {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:8px;
+  align-items:end; padding:10px; margin-bottom:8px;
+  background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius-sm);
+}
+.grading-rule-row .form-group { margin:0; }
+.grading-rule-row input { width:100%; }
+@media (max-width:600px) {
+  .grading-rule-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
 </style>
 
 </head>
@@ -2136,7 +2150,7 @@ const LIVE_MONITOR_CSS = `
 
               <label style="font-weight:700;font-size:14px;">⏱ Thời gian thi (phút) *</label>
 
-              <input type="number" id="configExamTime" min="1" max="180" value="19"
+              <input type="number" id="configExamTime" min="1" max="180" value="19" oninput="updateConfigSummary()"
 
                      placeholder="VD: 19"
 
@@ -2200,6 +2214,26 @@ const LIVE_MONITOR_CSS = `
 
         
 
+        <section style="margin-bottom:16px;padding:14px;background:var(--bg-hover);border:1px solid var(--border);border-radius:var(--radius-sm);" aria-labelledby="configGradingHeading">
+          <h4 id="configGradingHeading" style="margin-bottom:8px;">Quy tắc chấm điểm</h4>
+          <label style="display:flex;align-items:center;gap:8px;">
+            <input type="checkbox" id="configGradingEnabled" onchange="toggleConfigGrading()">
+            <span>Áp dụng cho bộ đề này</span>
+          </label>
+          <div id="configGradingFields" hidden style="margin-top:12px;">
+            <div class="form-group" style="max-width:240px;margin-bottom:8px;">
+              <label for="configGradingPassPoints">Điểm đạt (thang 10)</label>
+              <input id="configGradingPassPoints" type="text" inputmode="decimal" placeholder="VD 7,5" oninput="updateConfigSummary()">
+            </div>
+            <p style="font-size:13px;color:var(--text-secondary);margin:0 0 10px;">
+              Hệ thống lấy điểm cao nhất trong các quy tắc phù hợp. Để trống thời gian nếu quy tắc chỉ xét số câu đúng.
+              Bài đạt khi đủ số câu đúng, đủ điểm và đáp ứng điều kiện câu liệt nếu đã bật.
+            </p>
+            <div id="configGradingRows"></div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="addConfigGradingRule()">＋ Thêm quy tắc</button>
+          </div>
+        </section>
+
         <!-- Câu hỏi liệt -->
 
         <div style="margin-bottom:16px;">
@@ -2222,7 +2256,7 @@ const LIVE_MONITOR_CSS = `
 
                 <input type="number" id="configLietCount" min="1" max="20" value="1"
 
-                       oninput="updateLietPositions()" style="font-size:15px;padding:10px 14px;">
+                       oninput="updateLietPositions(); updateConfigSummary()" style="font-size:15px;padding:10px 14px;">
 
               </div>
 
@@ -3254,7 +3288,7 @@ D. Đáp án D
 
             <div class="stat-number" id="resultAvgScore">0</div>
 
-            <div class="stat-label">Điểm TB</div>
+            <div class="stat-label" id="resultAvgLabel">Số câu đúng TB</div>
 
           </div>
 
@@ -5471,6 +5505,7 @@ function showPage(id, btn) {
 // =========================================================
 
 let _allRooms = [], _roomListUnsub = null;
+let _roomStatusTimer = null;
 
 function switchRoomTab(tab, btn) {
     document.querySelectorAll('#exam_rooms .img-tab').forEach(b => b.classList.remove('active'));
@@ -5742,13 +5777,8 @@ function refreshMonitor() {
     if (_monRoomId) enterRoomMonitor(_monRoomId);
 }
 
-async function monitorOpenRoom() {
-    if (!_monRoomId) return;
-    if (!await showConfirm('Mở phòng thi', 'Mở phòng thi ngay bây giờ?', '▶')) return;
-    await db.collection('examRooms').doc(_monRoomId).update({ status: 'open' });
-    _monRoomData.status = 'open';
-    _updateMonitorHeader();
-    showToast('Đã mở phòng thi!', 'success');
+function monitorOpenRoom() {
+    if (_monRoomId) return openRoomNow(_monRoomId);
 }
 
 async function monitorCloseRoom() {
@@ -5902,23 +5932,44 @@ function _renderRoomList(rooms) {
 }
 
 async function _autoUpdateStatus(rooms) {
+  clearTimeout(_roomStatusTimer);
+  _roomStatusTimer = null;
+  const now = Date.now();
+  const deadlines = rooms
+    .filter(room => room.status === 'scheduled' || room.status === 'open')
+    .map(room => ({
+      id: room.id,
+      at: roomTimestampMillis(room.status === 'scheduled' ? room.startAt : room.endAt)
+    }))
+    .filter(({ at }) => Number.isFinite(at));
+  const next = Math.min(...deadlines.filter(({ at }) => at > now).map(({ at }) => at));
+  if (Number.isFinite(next)) {
+    _roomStatusTimer = setTimeout(() => _autoUpdateStatus(_allRooms), Math.min(next - now, 2147483647));
+  }
 
-  const now = new Date(), batch = db.batch(); let changed = false;
+  const due = deadlines.filter(({ at }) => at <= now);
+  if (!due.length) return;
 
-  rooms.forEach(r => {
-
-    if (r.status==='scheduled' && r.startAt?.toDate && r.startAt.toDate()<=now)
-
-      { batch.update(db.collection('examRooms').doc(r.id),{status:'open',openedAt:firebase.firestore.FieldValue.serverTimestamp()}); changed=true; }
-
-    if (r.status==='open' && r.endAt?.toDate && r.endAt.toDate()<=now)
-
-      { batch.update(db.collection('examRooms').doc(r.id),{status:'closed',closedAt:firebase.firestore.FieldValue.serverTimestamp()}); changed=true; }
-
-  });
-
-  if (changed) batch.commit().catch(()=>{});
-
+  try {
+    await db.runTransaction(async transaction => {
+      const refs = due.map(({ id }) => db.collection('examRooms').doc(id));
+      const snapshots = await Promise.all(refs.map(ref => transaction.get(ref)));
+      const checkedAt = Date.now();
+      snapshots.forEach((snap, index) => {
+        if (!snap.exists) return;
+        const room = snap.data();
+        if (room.status !== 'scheduled' && room.status !== 'open') return;
+        const timestamp = firebase.firestore.FieldValue.serverTimestamp();
+        if (roomTimestampMillis(room.endAt) <= checkedAt) {
+          transaction.update(refs[index], { status: 'closed', closedAt: timestamp });
+        } else if (room.status === 'scheduled' && roomTimestampMillis(room.startAt) <= checkedAt) {
+          transaction.update(refs[index], { status: 'open', openedAt: timestamp });
+        }
+      });
+    });
+  } catch (error) {
+    console.warn('Không thể tự cập nhật trạng thái phòng:', error.code);
+  }
 }
 
 function showCreateRoomModal(roomId = null) {
@@ -6047,7 +6098,12 @@ async function saveRoom() {
     if(btn) { btn.disabled=true; btn.textContent='Đang lưu...'; }
     try {
         if (_editingRoomId) {
-            await db.collection('examRooms').doc(_editingRoomId).update(roomData);
+            await db.collection('examRooms').doc(_editingRoomId).update({
+                ...roomData,
+                openedAt: firebase.firestore.FieldValue.delete(),
+                closedAt: firebase.firestore.FieldValue.delete(),
+                roomSignal: firebase.firestore.FieldValue.delete()
+            });
         } else {
             roomData.createdAt = firebase.firestore.FieldValue.serverTimestamp();
             roomData.registeredUsers = [];
@@ -6068,16 +6124,30 @@ function editRoom(id) {
 }
 
 async function openRoomNow(id) {
-  if(!confirm('Mở phòng thi ngay? Hệ thống sẽ đếm ngược 10 giây để HV vào thi.')) return;
-  await db.collection('examRooms').doc(id).update({
-    status: 'open',
-    openedAt: firebase.firestore.FieldValue.serverTimestamp(),
-    roomSignal: {
-      type: 'room_opened',
-      at: firebase.firestore.FieldValue.serverTimestamp()
-    }
-  });
-  showToast('Đã mở phòng thi! HV sẽ tự động vào thi sau 10 giây.', 'success');
+  if (!await showConfirm('Mở phòng thi', 'Học viên đang chờ sẽ đếm ngược 10 giây trước khi vào làm bài.', '▶')) return;
+
+  try {
+    const ref = db.collection('examRooms').doc(id);
+    const opened = await db.runTransaction(async transaction => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists) throw new Error('Phòng thi không tồn tại.');
+      const room = snap.data();
+      if (room.status === 'closed' || roomTimestampMillis(room.endAt) <= Date.now()) {
+        throw new Error('Phòng thi đã đóng hoặc hết giờ.');
+      }
+      if (room.status === 'open') return false;
+      const now = firebase.firestore.FieldValue.serverTimestamp();
+      transaction.update(ref, {
+        status: 'open',
+        openedAt: now,
+        roomSignal: { type: 'room_opened', at: now }
+      });
+      return true;
+    });
+    showToast(opened ? 'Đã mở phòng thi. Học viên sẽ đếm ngược 10 giây.' : 'Phòng thi đã mở.', 'success');
+  } catch (error) {
+    showToast('Không thể mở phòng thi: ' + error.message, 'error');
+  }
 }
 
 async function closeRoom(id) {
@@ -6289,7 +6359,7 @@ async function loadQuestionSetsFromDB() {
         loadGuestExamConfig()
     ]);
 
-    allQuestionSets = snap.docs.map(doc => ({ id: doc.id, ...doc.data(), code: doc.data().code || doc.id }));
+    allQuestionSets = snap.docs.map(doc => ({ ...doc.data(), id: doc.id, code: doc.data().code || doc.id }));
 
     await refreshActualQuestionCounts();
 
@@ -8108,6 +8178,12 @@ function printTable() {
 
         </tr>`).join('');
 
+    const loginUrl = new URL('index.html', window.location.href).href;
+    const qrCanvas = document.createElement('canvas');
+    const qrImage = window.QRCodeLib?.renderToCanvas(qrCanvas, loginUrl, 240)
+        ? `<img src="${qrCanvas.toDataURL('image/png')}" width="70" height="70" alt="QR đăng nhập">`
+        : '';
+
     // ✅ FIX 1: Tách HTML ra biến riêng, không dùng document.write()
 
     const htmlContent = `<!DOCTYPE html>
@@ -8332,13 +8408,9 @@ function printTable() {
 
 <div class="qr-block">
 
-    <img src="https://api.qrserver.com/v1/create-qr-code/?size=70x70&data=https%3A%2F%2Fthiluatgt.github.io%2FThi-luat-giao-thong%2F" 
+    ${qrImage}
 
-         alt="QR đăng nhập"
-
-         onerror="this.style.display='none'">
-
-    <div class="qr-label">Quét để đăng nhập hệ thống</div>
+    <div class="qr-label">Truy cập hệ thống qua địa chỉ ${e(loginUrl)}</div>
 
 </div>
 
@@ -8346,28 +8418,12 @@ function printTable() {
 
 </html>`;
 
-    // ✅ FIX HIỆU NĂNG: Dùng srcdoc thay vì Blob URL — không cần tạo object URL,
-    // iframe load tức thì, không chờ external resource (QR) mới mở dialog in.
-    // Script bên trong tự gọi print() sau khi DOM sẵn sàng.
     const printHtml = htmlContent.replace('</body>',
         `<script>
-        window.addEventListener('DOMContentLoaded', function() {
-            // Chờ ảnh QR (nếu load được) tối đa 1.5 giây, sau đó in luôn
-            var qr = document.querySelector('.qr-block img');
-            if (!qr) { window.print(); return; }
-            var done = false;
-            function go() { if(done) return; done=true; window.print(); }
-            // Nếu ảnh đã load xong từ cache -> in ngay, không chờ thêm
-            if (qr.complete && qr.naturalWidth > 0) { go(); return; }
-            qr.onload = go;
-            qr.onerror = go;
-            setTimeout(go, 400);
-        });
+        window.addEventListener('load', () => window.print(), { once: true });
         <\/script></body>`
     );
 
-    // Dùng iframe ẩn với srcdoc — script bên trong tự gọi print() qua DOMContentLoaded
-    // KHÔNG gọi thêm print() từ parent để tránh hiển thị dialog in 2 lần
     const iframe = document.createElement('iframe');
     iframe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;border:0;visibility:hidden;';
     iframe.setAttribute('srcdoc', printHtml);
@@ -8906,7 +8962,7 @@ function showConfigPage(code) {
 
     document.getElementById('configExamTime').value = s.examTime || 19;
 
-    document.getElementById('configPassScore').value = s.passScore || '';
+    document.getElementById('configPassScore').value = s.passScore || s.minCorrect || '';
 
     document.getElementById('configPassTotal').value = s.totalQuestions || '';
 
@@ -8935,22 +8991,15 @@ function showConfigPage(code) {
     });
 
     document.getElementById('configGroupCount').textContent = (s.groupDetails || []).length;
+    loadConfigGrading(s.grading);
 
     
 
     if (hasLiet && s.lietPositions?.length) {
-
-        setTimeout(() => {
-
-            const inputs = document.querySelectorAll('.liet-position-input');
-
-            s.lietPositions.forEach((pos, i) => { if (inputs[i]) inputs[i].value = pos; });
-
-            updateConfigSummary();
-
-        }, 50);
-
-    } else updateConfigSummary();
+        const inputs = document.querySelectorAll('.liet-position-input');
+        s.lietPositions.forEach((position, index) => { if (inputs[index]) inputs[index].value = position; });
+    }
+    updateConfigSummary();
 
     
 
@@ -8964,6 +9013,61 @@ function showConfigPage(code) {
 
     pendingLietQuestions = [];
 
+}
+
+function loadConfigGrading(grading) {
+    document.getElementById('configGradingEnabled').checked = grading?.enabled === true;
+    document.getElementById('configGradingPassPoints').value = grading?.passPoints ?? '';
+    document.getElementById('configGradingRows').replaceChildren();
+    if (Array.isArray(grading?.rules)) grading.rules.forEach(rule => addConfigGradingRule(rule || {}));
+    toggleConfigGrading();
+}
+
+function toggleConfigGrading() {
+    const enabled = document.getElementById('configGradingEnabled').checked;
+    document.getElementById('configGradingFields').hidden = !enabled;
+    if (enabled && !document.getElementById('configGradingRows').childElementCount) addConfigGradingRule();
+    updateConfigSummary();
+}
+
+function addConfigGradingRule(rule = {}) {
+    const row = document.createElement('div');
+    row.className = 'grading-rule-row';
+    row.innerHTML = `
+        <label class="form-group">Số câu đúng tối thiểu
+            <input type="number" min="0" step="1" class="grading-min-correct" placeholder="VD 21">
+        </label>
+        <label class="form-group">Thời gian tối đa (phút:giây)
+            <input type="text" class="grading-max-time" placeholder="VD 12:30">
+        </label>
+        <label class="form-group">Mức điểm (0–10)
+            <input type="text" inputmode="decimal" class="grading-points" placeholder="VD 8,5">
+        </label>
+        <button type="button" class="btn btn-danger btn-sm" aria-label="Xóa quy tắc">Xóa</button>`;
+    row.querySelector('.grading-min-correct').value = rule.minCorrect ?? '';
+    row.querySelector('.grading-max-time').value = rule.maxSeconds == null ? '' : formatExamDuration(rule.maxSeconds);
+    row.querySelector('.grading-points').value = rule.points ?? '';
+    row.querySelector('button').addEventListener('click', () => row.remove());
+    document.getElementById('configGradingRows').appendChild(row);
+}
+
+function readConfigGrading(set, previous) {
+    if (!document.getElementById('configGradingEnabled').checked) {
+        return previous ? { ...previous, enabled: false } : null;
+    }
+
+    const layout = getGradedExamLayout(set);
+    const duration = getExamDurationSeconds(set);
+    const rules = Array.from(document.querySelectorAll('#configGradingRows .grading-rule-row'), row => {
+        const minCorrect = row.querySelector('.grading-min-correct').value.trim();
+        return {
+            minCorrect: /^\d+$/.test(minCorrect) ? Number(minCorrect) : NaN,
+            maxSeconds: parseExamTimeLimit(row.querySelector('.grading-max-time').value),
+            points: parseExamPoints(row.querySelector('.grading-points').value)
+        };
+    });
+    const passPoints = parseExamPoints(document.getElementById('configGradingPassPoints').value);
+    return validateExamGrading({ enabled: true, passPoints, rules }, layout.total, duration);
 }
 
 function renderConfigGroupCard(container, index, name, count) {
@@ -9160,7 +9264,8 @@ function updateConfigSummary() {
 
     groupInputs.forEach(i => allocated += parseInt(i.value, 10) || 0);
 
-    const remain = total - allocated;
+    const gradingEnabled = document.getElementById('configGradingEnabled').checked;
+    const remain = total - allocated - (gradingEnabled ? lietCount : 0);
 
     
 
@@ -9182,7 +9287,11 @@ function updateConfigSummary() {
 
     document.getElementById('configSummaryTime').textContent = examTime || '-';
 
-    document.getElementById('configSummaryPass').textContent = passScore > 0 ? `${passScore}/${total}` : '-';
+    const passPoints = parseExamPoints(document.getElementById('configGradingPassPoints').value);
+    const passText = passScore > 0 ? `${passScore}/${total} câu` : '-';
+    document.getElementById('configSummaryPass').textContent = gradingEnabled && Number.isFinite(passPoints)
+        ? passText + ' · ' + formatExamPoints(passPoints) + ' điểm'
+        : passText;
 
     document.getElementById('configSummaryLiet').textContent = hasLiet && lietCount > 0 ? `${lietCount} câu (vị trí: ${lietPositions.join(', ') || '?'})` : 'Không';
 
@@ -9434,6 +9543,7 @@ async function saveQuestionSetConfig() {
 
         });
 
+        const grading = readConfigGrading({ totalQuestions, examTime, lietCount, lietPositions, groupDetails }, s.grading);
         const updateData = {
 
             totalQuestions, examTime, passScore, passRequireLiet,
@@ -9441,14 +9551,14 @@ async function saveQuestionSetConfig() {
             lietCount, lietPositions, lietQuestion: lietCount,
 
             groupDetails, groups: groupDetails.length,
+            ...(grading ? { grading } : {}),
 
             updatedAt: firebase.firestore.FieldValue.serverTimestamp()
 
         };
 
+        await db.collection('questionSets').doc(s.id || code).update(updateData);
         Object.assign(s, updateData);
-
-        await db.collection('questionSets').doc(code).update(updateData);
 
         showToast('Lưu cấu hình thành công!', 'success');
 
@@ -10671,7 +10781,11 @@ function updateResultStats() {
 
     const passed = filteredResults.filter(r => r.passed).length;
 
-    const avg = total > 0 ? Math.round(filteredResults.reduce((a, r) => a + (Number(r.score) || 0), 0) / total) : 0;
+    const grades = filteredResults.map(r => r.gradingResult?.points).filter(Number.isFinite);
+    const correctSum = filteredResults.reduce((sum, r) => sum + (Number(r.correctCount ?? r.score) || 0), 0);
+    const average = grades.length
+        ? formatExamPoints(grades.reduce((sum, points) => sum + points, 0) / grades.length)
+        : (total ? Math.round(correctSum / total) : 0);
 
     
 
@@ -10681,7 +10795,8 @@ function updateResultStats() {
 
     document.getElementById('resultFailCount').textContent = total - passed;
 
-    document.getElementById('resultAvgScore').textContent = avg;
+    document.getElementById('resultAvgScore').textContent = average;
+    document.getElementById('resultAvgLabel').textContent = grades.length ? 'Điểm quy tắc TB' : 'Số câu đúng TB';
 
 }
 
@@ -10721,7 +10836,7 @@ function renderResultsTable() {
 
                 <td>${start + i + 1}</td>
 
-                <td>${formatDateTime(r.timestamp)}</td>
+                <td>${formatDateTime(r.timestamp)}${r.timeTaken == null ? '' : `<br><small>Làm bài ${formatExamDuration(r.timeTaken)}</small>`}</td>
 
                 <td><b style="cursor:pointer;color:var(--accent)" onclick="showStudentProfile('${escapeHtml(r.studentCode)}')">${escapeHtml(r.studentCode || '')}</b></td>
 
@@ -10733,7 +10848,7 @@ function renderResultsTable() {
 
                 <td>${r.totalQuestions || 0}</td>
 
-                <td><b>${r.score || 0}</b></td>
+                <td><b>${Number.isFinite(r.gradingResult?.points) ? formatExamPoints(r.gradingResult.points) : (Number(r.score) || 0)}</b></td>
 
                 <td>${lietFail ? '<span style="color:var(--danger)">✗</span>' : (r.lietQuestion ? '<span style="color:var(--success)">✓</span>' : '-')}</td>
 
@@ -10981,7 +11096,9 @@ async function showExamDetail(resultId) {
 
             <div><strong>Số đúng:</strong> ${result.correctCount || 0}/${result.totalQuestions || 0}</div>
 
-            <div><strong>Điểm:</strong> <b>${result.score || 0}</b></div>
+            <div><strong>Thời lượng làm bài</strong> ${formatExamDuration(result.timeTaken)}</div>
+            <div><strong>Điểm</strong> <b>${Number.isFinite(result.gradingResult?.points) ? formatExamPoints(result.gradingResult.points) : (Number(result.score) || 0)}</b></div>
+            ${Number.isFinite(result.gradingResult?.points) ? `<div><strong>Quy tắc áp dụng</strong><br>${escapeHtml(describeExamGrading(result.gradingResult))}</div>` : ''}
 
             <div><strong>Kết quả:</strong> <span class="status-badge ${pass ? 'status-active' : 'status-locked'}">${pass ? '✓ ĐẠT' : '✗ KHÔNG ĐẠT'}</span></div>
 
@@ -11009,7 +11126,7 @@ async function showExamDetail(resultId) {
 
                 <td>${r.correctCount || 0}/${r.totalQuestions || 0}</td>
 
-                <td><b>${r.score || 0}</b></td>
+                <td><b>${Number.isFinite(r.gradingResult?.points) ? formatExamPoints(r.gradingResult.points) : (Number(r.score) || 0)}</b></td>
 
                 <td><span class="status-badge ${p ? 'status-active' : 'status-locked'}">${p ? 'Đạt' : 'Không đạt'}</span></td>
 
@@ -13325,7 +13442,7 @@ function exportResults() {
 
     if (!allResults.length) return showToast('Không có dữ liệu để xuất!', 'warning');
 
-    const data = [['STT','Thời gian','Mã HV','Họ tên','Đề thi','Số đúng','Tổng câu','Điểm','Liệt','Kết quả','Lần thứ']];
+    const data = [['STT','Thời gian','Mã HV','Họ tên','Đề thi','Số đúng','Tổng câu','Điểm','Liệt','Kết quả','Lần thứ','Thời lượng làm bài','Điểm quy tắc (/10)']];
 
     const toExport = filteredResults.length ? filteredResults : allResults;
 
@@ -13347,13 +13464,15 @@ function exportResults() {
 
             r.totalQuestions || 0,
 
-            r.score || 0,
+            r.score ?? r.correctCount ?? 0,
 
             r.lietFailed ? 'Sai liệt' : (r.lietQuestion ? 'OK' : '-'),
 
             r.passed ? 'ĐẠT' : 'KHÔNG ĐẠT',
 
-            r.attemptNumber || '?'
+            r.attemptNumber || '?',
+            r.timeTaken == null ? '' : formatExamDuration(r.timeTaken),
+            Number.isFinite(r.gradingResult?.points) ? r.gradingResult.points : ''
 
         ]);
 
@@ -13361,7 +13480,7 @@ function exportResults() {
 
     const ws = XLSX.utils.aoa_to_sheet(data);
 
-    ws['!cols'] = [{wch:5},{wch:18},{wch:10},{wch:24},{wch:28},{wch:8},{wch:8},{wch:7},{wch:8},{wch:12},{wch:7}];
+    ws['!cols'] = [{wch:5},{wch:18},{wch:10},{wch:24},{wch:28},{wch:8},{wch:8},{wch:7},{wch:8},{wch:12},{wch:7},{wch:21},{wch:20}];
 
     const wb = XLSX.utils.book_new();
 
