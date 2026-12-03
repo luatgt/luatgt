@@ -1449,16 +1449,21 @@ const LIVE_MONITOR_CSS = `
 `;
 
 
-.grading-rule-row {
-  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:8px;
-  align-items:end; padding:10px; margin-bottom:8px;
-  background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius-sm);
+.grading-table-scroll {
+  overflow-x:auto; margin:0 0 8px; border:1px solid var(--border); border-radius:var(--radius-sm);
 }
-.grading-rule-row .form-group { margin:0; }
-.grading-rule-row input { width:100%; }
-@media (max-width:600px) {
-  .grading-rule-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.grading-rule-table {
+  width:100%; min-width:420px; table-layout:fixed; border-collapse:collapse; background:var(--bg-card);
 }
+.grading-rule-table th, .grading-rule-table td { padding:5px 8px; text-align:left; }
+.grading-rule-table th { font-size:13px; background:var(--bg-hover); }
+.grading-rule-table td { border-top:1px solid var(--border); }
+.grading-rule-table input { width:100%; min-width:0; padding:6px 8px; }
+.grading-rule-table th:last-child, .grading-rule-table td:last-child { text-align:center; }
+.grading-rule-table col:nth-child(1) { width:34%; }
+.grading-rule-table col:nth-child(2) { width:30%; }
+.grading-rule-table col:nth-child(3) { width:20%; }
+.grading-rule-table col:nth-child(4) { width:16%; }
 </style>
 
 </head>
@@ -1780,11 +1785,11 @@ const LIVE_MONITOR_CSS = `
 
                     </div>
 
-                    <div class="card-label">Điểm trung bình</div>
+                    <div class="card-label">Điểm trung bình hôm nay</div>
 
                     <div class="card-value" id="avgScoreD">—</div>
 
-                    <div class="card-subtitle">Điểm cao nhất hôm nay: <strong id="bestTodayD" style="color:var(--accent);">—</strong></div>
+                    <div class="card-subtitle">Cao nhất hôm nay <strong id="bestTodayD" style="color:var(--accent);">—</strong></div>
 
                 </div>
 
@@ -2191,7 +2196,7 @@ const LIVE_MONITOR_CSS = `
 
                                 <th style="width:36px">STT</th>
 
-                                <th style="width:85px;cursor:pointer" onclick="sortTable(1)">Mã HV ⇅</th>
+                                <th style="width:85px;cursor:pointer" onclick="sortTable(1)" title="Theo nhóm SQ, CN, HV, KH. Bấm để đảo thứ tự số trong từng nhóm.">Mã HV ⇅</th>
 
                                 <th class="no-print" style="width:70px">Mật khẩu</th>
 
@@ -2665,11 +2670,24 @@ const LIVE_MONITOR_CSS = `
               <input id="configGradingPassPoints" type="text" inputmode="decimal" placeholder="VD 7,5" oninput="updateConfigSummary()">
             </div>
             <p style="font-size:13px;color:var(--text-secondary);margin:0 0 10px;">
-              Hệ thống lấy điểm cao nhất trong các quy tắc phù hợp. Để trống thời gian nếu quy tắc chỉ xét số câu đúng.
-              Bài đạt khi đủ số câu đúng, đủ điểm và đáp ứng điều kiện câu liệt nếu đã bật.
+              Nhập thời gian theo phút:giây và mức điểm từ 0 đến 10. Để trống thời gian nếu quy tắc chỉ xét số câu đúng.
+              Hệ thống lấy điểm cao nhất trong các quy tắc phù hợp. Bài đạt khi đủ số câu đúng, đủ điểm và đáp ứng điều kiện câu liệt nếu đã bật.
             </p>
-            <div id="configGradingRows"></div>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="addConfigGradingRule()">＋ Thêm quy tắc</button>
+            <div class="grading-table-scroll" tabindex="0" role="region" aria-label="Bảng quy tắc chấm điểm">
+              <table class="grading-rule-table">
+                <colgroup><col><col><col><col></colgroup>
+                <thead>
+                  <tr>
+                    <th scope="col">Số câu đúng tối thiểu</th>
+                    <th scope="col">Thời gian tối đa</th>
+                    <th scope="col">Mức điểm</th>
+                    <th scope="col">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="configGradingRows"></tbody>
+              </table>
+            </div>
+            <button type="button" id="addConfigGradingRuleBtn" class="btn btn-secondary btn-sm" onclick="addConfigGradingRule()">＋ Thêm quy tắc</button>
           </div>
         </section>
 
@@ -4965,9 +4983,9 @@ D. Đáp án D
 
     <div class="form-group" id="otherObjectGroup" style="display:none;">
 
-      <label>Nhập đối tượng khác</label>
+      <label for="otherObjectName">Tên đối tượng khác (nếu có)</label>
 
-      <input type="text" id="otherObjectName" placeholder="Nhập tên đối tượng...">
+      <input type="text" id="otherObjectName" placeholder="VD Nhân viên hợp đồng">
 
     </div>
 
@@ -4987,7 +5005,7 @@ D. Đáp án D
 
       <button class="btn btn-secondary" onclick="closeModal('studentModal')" style="flex:1;">Hủy</button>
 
-      <button class="btn btn-primary" onclick="saveStudent()" style="flex:2;padding:12px;font-size:15px;">💾 Lưu</button>
+      <button class="btn btn-primary" id="saveStudentBtn" onclick="saveStudent()" style="flex:2;padding:12px;font-size:15px;">💾 Lưu</button>
 
     </div>
 
@@ -5011,9 +5029,8 @@ D. Đáp án D
 
     <div style="background:var(--accent-light);border:1px solid var(--accent);border-radius:var(--radius-sm);padding:12px;margin-bottom:14px;font-size:13px;color:var(--accent);">
 
-      <b>📋 Cấu trúc file Excel:</b><br>
-
-      Họ và tên | Đơn vị | Đối tượng (HV/SQ/CN) | Khóa học | Ngày sinh (dd/mm/yyyy)
+      <b>Nhập danh sách ở trang DS của mẫu Excel.</b><br>
+      Xem trang Hướng dẫn để điền cột Đối tượng theo nhóm SQ, CN, HV hoặc KH và ghi ngày sinh dạng dd/mm/yyyy.
 
     </div>
 
@@ -5025,7 +5042,7 @@ D. Đáp án D
 
     <label style="font-weight:700;font-size:13px;margin-bottom:6px;display:block;">Chọn file Excel:</label>
 
-    <input type="file" id="excelFile" accept=".xlsx,.xls" style="width:100%;padding:10px;border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:14px;">
+    <input type="file" id="excelFile" accept=".xlsx,.xls" onchange="resetStudentImport()" style="width:100%;padding:10px;border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:14px;">
 
     <div id="duplicateWarning" style="display:none;">
 
@@ -5150,13 +5167,13 @@ let currentViewSetCode = null;
 
 let currentViewGroupFilter = -1;
 
-let sortDirection = {};
+let studentSort = { field: 'code', direction: 1 };
 
 let tempQuestions = [];
 
 let pendingImportData = [];
 
-let duplicatesFound = [];
+let studentImportFile = null;
 
 let filterTimeout = null;
 
@@ -6537,6 +6554,18 @@ const examClockFormatter = new Intl.DateTimeFormat('vi-VN', {
     timeZone: EXAM_TIME_ZONE, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
 });
 
+function getDashboardExamPoints(result) {
+    const grade = result.gradingResult?.points;
+    if (Number.isFinite(grade) && grade >= 0 && grade <= EXAM_POINT_SCALE) return grade;
+
+    // Các bài chưa có điểm quy tắc vẫn có thể quy về thang 10 từ số câu đúng.
+    const rawCorrect = result.correctCount ?? result.score;
+    const total = Number(result.totalQuestions);
+    if (rawCorrect == null || String(rawCorrect).trim() === '' || !Number.isInteger(total) || total <= 0) return null;
+    const correct = Number(rawCorrect);
+    return Number.isInteger(correct) && correct >= 0 && correct <= total ? correct / total * EXAM_POINT_SCALE : null;
+}
+
 function refreshTodayExams() {
     if (!examResultsReady) {
         for (const id of ['todayExams', 'todayPass', 'todayFail', 'avgScoreD', 'bestTodayD']) safeSet(id, '—');
@@ -6546,12 +6575,12 @@ function refreshTodayExams() {
     const end = start + EXAM_DAY_MS;
     const today = allResults.filter(result => result.timestamp && result.timestamp >= start && result.timestamp < end);
     const passed = today.filter(result => result.passed === true).length;
-    const scores = today.map(result => Number(result.correctCount ?? result.score) || 0);
+    const scores = today.map(getDashboardExamPoints).filter(Number.isFinite);
     safeSet('todayExams', today.length);
     safeSet('todayPass', passed);
     safeSet('todayFail', today.length - passed);
-    safeSet('avgScoreD', scores.length ? (scores.reduce((sum, score) => sum + score, 0) / scores.length).toFixed(1) : '—');
-    safeSet('bestTodayD', scores.length ? scores.reduce((best, score) => Math.max(best, score), 0) : '—');
+    safeSet('avgScoreD', scores.length ? formatExamPoints(scores.reduce((sum, score) => sum + score, 0) / scores.length) : '—');
+    safeSet('bestTodayD', scores.length ? formatExamPoints(scores.reduce((best, score) => Math.max(best, score), 0)) : '—');
     renderActivityTable(today);
     liveFeedItems = today.slice(0, 20).map(result => ({
         type: result.passed === true ? 'pass' : 'fail',
@@ -7007,11 +7036,7 @@ function loadStudents() {
 
     updateStudentStats();
 
-    filteredStudents = [...allStudents];
-
-    currentPage = 1;
-
-    renderStudentTable();
+    applyFilters();
 
 }
 
@@ -7037,24 +7062,16 @@ function applyFilters(preservePage = false) {
 
         if (status && s.status !== status) return false;
 
-        if (object) {
-
-            if (object === 'Khác') {
-
-                if (['Học viên', 'Sĩ quan', 'Chuyên nghiệp'].includes(s.object)) return false;
-
-            } else {
-
-                if (s.object !== object) return false;
-
-            }
-
-        }
+        if (object && getStudentObjectGroup(s) !== readStudentObject(object)?.prefix) return false;
 
         return true;
 
     });
 
+    const { field, direction } = studentSort;
+    filteredStudents.sort((a, b) => field === 'code'
+        ? compareStudentCodes(a.code, b.code, direction)
+        : studentCodeCollator.compare(safeText(a[field]), safeText(b[field])) * direction || compareStudentCodes(a.code, b.code));
     currentPage = preservePage === true ? Math.min(currentPage, Math.max(1, Math.ceil(filteredStudents.length / itemsPerPage))) : 1;
 
     renderStudentTable();
@@ -7197,36 +7214,11 @@ function changePage(page) {
 
 }
 
-function sortTable(c) {
-
-    const fields = ['', 'code', 'name', 'unit', 'dob', 'object', 'course'];
-
-    const field = fields[c];
-
+function sortTable(column) {
+    const field = ['', 'code', 'name', 'unit', 'dob', 'object', 'course'][column];
     if (!field) return;
-
-    const asc = sortDirection[field] !== 'asc';
-
-    sortDirection[field] = asc ? 'asc' : 'desc';
-
-    filteredStudents.sort((a, b) => {
-
-        const va = safeText(a[field]).toLowerCase();
-
-        const vb = safeText(b[field]).toLowerCase();
-
-        if (va < vb) return asc ? -1 : 1;
-
-        if (va > vb) return asc ? 1 : -1;
-
-        return 0;
-
-    });
-
-    currentPage = 1;
-
-    renderStudentTable();
-
+    studentSort = { field, direction: field === studentSort.field ? -studentSort.direction : 1 };
+    applyFilters();
 }
 
 async function toggleStatus(code) {
@@ -7239,7 +7231,7 @@ async function toggleStatus(code) {
 
     try {
 
-        await db.collection('students').doc(code).update({
+        await db.collection('students').doc(s.id || s.code).update({
 
             status: nextStatus, updatedAt: firebase.firestore.FieldValue.serverTimestamp()
 
@@ -7266,6 +7258,102 @@ async function toggleStatus(code) {
 }
 
 // Thêm, Sửa, Xóa Học Viên
+
+const STUDENT_OBJECT_LABELS = { SQ: 'Sĩ quan', CN: 'Chuyên nghiệp', HV: 'Học viên', KH: 'Khác' };
+const STUDENT_CODE_ORDER = ['SQ', 'CN', 'HV', 'KH'];
+const studentCodeCollator = new Intl.Collator('vi', { numeric: true, sensitivity: 'base' });
+
+function readStudentObject(value) {
+    const text = String(value ?? '').trim().normalize('NFC');
+    const key = roomSearchText(text).replace(/\s+/g, ' ');
+    const prefixes = {
+        sq: 'SQ', 'si quan': 'SQ', 'sy quan': 'SQ',
+        cn: 'CN', 'chuyen nghiep': 'CN', 'quan nhan chuyen nghiep': 'CN',
+        hv: 'HV', 'hoc vien': 'HV', kh: 'KH', khac: 'KH'
+    };
+    if (Object.hasOwn(prefixes, key)) {
+        const prefix = prefixes[key];
+        return { prefix, label: STUDENT_OBJECT_LABELS[prefix] };
+    }
+    const custom = /^(kh|khac)\s*[-–:]\s*(.+)$/.test(key);
+    return custom ? { prefix: 'KH', label: text.slice(text.search(/[-–:]/) + 1).trim() } : null;
+}
+
+function getStudentObjectGroup(student) {
+    return STUDENT_CODE_ORDER.includes(student.objectGroup)
+        ? student.objectGroup : readStudentObject(student.object)?.prefix || 'KH';
+}
+
+function compareStudentCodes(a, b, direction = 1) {
+    const left = String(a ?? '').trim().toUpperCase();
+    const right = String(b ?? '').trim().toUpperCase();
+    const rank = code => {
+        const index = STUDENT_CODE_ORDER.indexOf(code.slice(0, 2));
+        return index < 0 ? STUDENT_CODE_ORDER.length : index;
+    };
+    return rank(left) - rank(right) || studentCodeCollator.compare(left, right) * direction;
+}
+
+function studentIdentityKey(student) {
+    const fields = [student.name, student.unit, student.dob, student.object, student.course];
+    return JSON.stringify(fields.map(field => String(field ?? '').trim().normalize('NFC')
+        .replace(/\s+/g, ' ').toLocaleLowerCase('vi')));
+}
+
+async function createStudentsWithCodes(students) {
+    const accounts = db.collection('students');
+    const password = await secureHash(DEFAULT_PASSWORD);
+    const createdAt = firebase.firestore.FieldValue.serverTimestamp();
+    const numbers = { SQ: 0, CN: 0, HV: 0, KH: 0 };
+    for (const student of allStudents) {
+        for (const value of [student.code, student.id]) {
+            const match = /^(SQ|CN|HV|KH)(\d+)$/i.exec(String(value ?? '').trim());
+            if (match && Number.isSafeInteger(Number(match[2]))) {
+                const prefix = match[1].toUpperCase();
+                numbers[prefix] = Math.max(numbers[prefix], Number(match[2]));
+            }
+        }
+    }
+
+    const created = await db.runTransaction(async transaction => {
+        const next = { ...numbers };
+        function nextCode(prefix) {
+            const number = ++next[prefix];
+            if (!Number.isSafeInteger(number)) throw new Error('Dãy mã ' + prefix + ' đã hết số.');
+            return prefix + String(number).padStart(4, '0');
+        }
+
+        const entries = students.map(student => ({
+            student, code: nextCode(student.objectGroup)
+        }));
+        let pending = entries;
+        // Đọc các mã ứng viên trước khi ghi để giao dịch có thể thử lại nếu trùng mã.
+        while (pending.length) {
+            const snapshots = await Promise.all(pending.map(entry => transaction.get(accounts.doc(entry.code))));
+            pending = pending.filter((entry, index) => {
+                if (!snapshots[index].exists) return false;
+                entry.code = nextCode(entry.student.objectGroup);
+                return true;
+            });
+        }
+
+        return entries.map(({ student, code }) => {
+            const record = {
+                ...student, code, password, passwordChanged: false, status: 'active',
+                exams: 0, bestScore: 0, avgScore: 0, nameSearch: student.name.toLowerCase(), createdAt
+            };
+            transaction.set(accounts.doc(code), record);
+            return { ...record, id: code, createdAt: new Date() };
+        });
+    });
+
+    const byId = new Map(allStudents.map(student => [student.id || student.code, student]));
+    for (const student of created) {
+        if (!byId.has(student.id)) byId.set(student.id, student);
+    }
+    allStudents = [...byId.values()];
+    return created;
+}
 
 function openAddModal() {
 
@@ -7305,19 +7393,9 @@ function editStudent(code) {
 
     document.getElementById('studentCourse').value = s.course || '';
 
-    if (['Học viên', 'Sĩ quan', 'Chuyên nghiệp'].includes(s.object)) {
-
-        document.getElementById('studentObject').value = s.object;
-
-        document.getElementById('otherObjectName').value = '';
-
-    } else {
-
-        document.getElementById('studentObject').value = 'other';
-
-        document.getElementById('otherObjectName').value = s.object || '';
-
-    }
+    const group = getStudentObjectGroup(s);
+    document.getElementById('studentObject').value = group === 'KH' ? 'other' : STUDENT_OBJECT_LABELS[group];
+    document.getElementById('otherObjectName').value = group === 'KH' ? (s.object || '') : '';
 
     toggleOtherField();
 
@@ -7338,133 +7416,50 @@ function toggleOtherField() {
 }
 
 async function saveStudent() {
-
-    const name = document.getElementById('studentName').value.trim();
-
-    const unit = document.getElementById('studentUnit').value.trim();
-
-    const dob = document.getElementById('studentDob').value;
-
-    let object = document.getElementById('studentObject').value;
-
-    const course = document.getElementById('studentCourse').value.trim();
-
-    
-
-    if (!name || !unit) return showToast('Nhập đầy đủ thông tin bắt buộc!', 'error');
-
-    if (object === 'other') {
-
-        object = document.getElementById('otherObjectName').value.trim();
-
-        if (!object) return showToast('Nhập đối tượng!', 'error');
-
-    }
-
-    const dup = allStudents.some(s => {
-
-        if (currentEditingCode && s.code === currentEditingCode) return false;
-
-        return safeText(s.name).toLowerCase() === name.toLowerCase() && safeText(s.unit).toLowerCase() === unit.toLowerCase() && safeText(s.dob) === dob && safeText(s.object).toLowerCase() === object.toLowerCase() && safeText(s.course).toLowerCase() === course.toLowerCase();
-
-    });
-
-    if (dup) {
-
-        const ok = await showConfirm('Trùng lặp', `Thông tin của "${name}" giống một người đã có. Vẫn thêm?`, '⚠');
-
-        if (!ok) return;
-
-    }
-
-    
-
-    showLoading('Đang lưu...');
-
+    const button = document.getElementById('saveStudentBtn');
+    if (button.disabled) return;
+    const value = id => document.getElementById(id).value.trim();
+    const selection = value('studentObject');
+    const category = selection === 'other'
+        ? { prefix: 'KH', label: value('otherObjectName') || STUDENT_OBJECT_LABELS.KH }
+        : readStudentObject(selection);
+    const student = {
+        name: value('studentName'), unit: value('studentUnit'), dob: value('studentDob'),
+        object: category?.label || '', objectGroup: category?.prefix || '', course: value('studentCourse')
+    };
+    if (!student.name || !student.unit) return showToast('Nhập họ và tên, đơn vị.', 'error');
+    if (!category) return showToast('Chọn đối tượng học viên.', 'error');
+    const editingCode = currentEditingCode;
+    const existing = allStudents.find(item => item.code === editingCode);
+    if (editingCode && !existing) return showToast('Học viên không còn trong danh sách.', 'warning');
+    const identity = studentIdentityKey(student);
+    const duplicate = allStudents.some(item => item.code !== editingCode && studentIdentityKey(item) === identity);
+    button.disabled = true;
+    let saving = false;
     try {
-
-        if (currentEditingCode) {
-
-            await db.collection('students').doc(currentEditingCode).update({
-
-                name, unit, dob, object, course,
-
-                nameSearch: name.toLowerCase(), updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-
-            });
-
-            const s = allStudents.find(x => x.code === currentEditingCode);
-
-            if (s) { s.name = name; s.unit = unit; s.dob = dob; s.object = object; s.course = course; }
-
-            showToast('Cập nhật thành công!', 'success');
-
+        if (duplicate && !await showConfirm('Trùng thông tin', `Đã có hồ sơ giống "${student.name}". Bạn có muốn lưu?`, '⚠')) return;
+        showLoading('Đang lưu...');
+        saving = true;
+        if (existing) {
+            const updated = { ...student, nameSearch: student.name.toLowerCase(), updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
+            await db.collection('students').doc(existing.id || existing.code).update(updated);
+            const current = allStudents.find(item => item.code === editingCode);
+            if (current) Object.assign(current, updated);
+            showToast('Đã cập nhật học viên.', 'success');
         } else {
-
-            const prefix = object === 'Học viên' ? 'HV' : object === 'Sĩ quan' ? 'SQ' : object === 'Chuyên nghiệp' ? 'CN' : 'KH';
-
-            const maxNum = allStudents.filter(s => safeText(s.code).startsWith(prefix)).reduce((m, s) => {
-
-                const n = parseInt(safeText(s.code).substring(2), 10);
-
-                return Number.isFinite(n) && n > m ? n : m;
-
-            }, 0);
-
-            let candidate = prefix + String(maxNum + 1).padStart(4, '0');
-
-            let exists = await db.collection('students').doc(candidate).get();
-
-            let counter = maxNum + 2;
-
-            while (exists.exists) {
-
-                candidate = prefix + String(counter).padStart(4, '0');
-
-                exists = await db.collection('students').doc(candidate).get();
-
-                counter++;
-
-            }
-
-            const newStudent = {
-
-                code: candidate, name, unit, dob, object, course,
-
-                password: await secureHash(DEFAULT_PASSWORD), passwordChanged: false,
-
-                status: 'active', exams: 0, bestScore: 0, avgScore: 0,
-
-                nameSearch: name.toLowerCase(), createdAt: firebase.firestore.FieldValue.serverTimestamp()
-
-            };
-
-            await db.collection('students').doc(candidate).set(newStudent);
-
-            allStudents.unshift({ ...newStudent, createdAt: new Date() });
-
-            showToast(`Đã thêm: ${candidate} (MK: ${DEFAULT_PASSWORD})`, 'success');
-
+            const [created] = await createStudentsWithCodes([student]);
+            showToast(`Đã thêm ${created.code}`, 'success');
         }
-
         closeModal('studentModal');
-
-        loadStudents();
-
         loadCourseFilter();
-
+        loadStudents();
         loadDashboard();
-
-    } catch (e) {
-
-        showToast('Lỗi: ' + e.message, 'error');
-
+    } catch (error) {
+        showToast('Lỗi lưu học viên: ' + error.message, 'error');
     } finally {
-
-        hideLoading();
-
+        button.disabled = false;
+        if (saving) hideLoading();
     }
-
 }
 
 async function deleteStudent(code) {
@@ -7481,7 +7476,7 @@ async function deleteStudent(code) {
 
     try {
 
-        await db.collection('students').doc(code).delete();
+        await db.collection('students').doc(s.id || s.code).delete();
 
         allStudents = allStudents.filter(x => x.code !== code);
 
@@ -7509,7 +7504,7 @@ async function resetStudentPassword() {
 
     try {
 
-        await db.collection('students').doc(currentEditingCode).update({
+        await db.collection('students').doc(s.id || s.code).update({
 
             password: await secureHash(DEFAULT_PASSWORD), passwordChanged: false, updatedAt: firebase.firestore.FieldValue.serverTimestamp()
 
@@ -7527,198 +7522,177 @@ async function resetStudentPassword() {
 
 // Import & Export Excel Học viên
 
-function openImportModal() {
+const STUDENT_IMPORT_HEADERS = ['Họ và tên', 'Đơn vị', 'Đối tượng', 'Khóa học', 'Ngày sinh'];
+const STUDENT_IMPORT_GUIDE = [
+    ['Mục', 'Cách ghi', 'Ví dụ'],
+    ['Trang DS', 'Điền mỗi học viên một dòng từ dòng 2. Giữ nguyên hàng tiêu đề và thứ tự các cột.', ''],
+    ['Họ và tên', 'Bắt buộc. Ghi đầy đủ họ, tên đệm và tên.', 'Nguyễn Văn A'],
+    ['Đơn vị', 'Bắt buộc. Ghi thống nhất tên đơn vị trong cả danh sách.', 'Đại đội 1'],
+    ['Đối tượng', 'Ghi mã hoặc tên đối tượng theo các dòng bên dưới. Ô trống được xếp vào nhóm Học viên.', 'SQ'],
+    ['SQ', 'Sĩ quan', 'SQ hoặc Sĩ quan'],
+    ['CN', 'Chuyên nghiệp', 'CN hoặc Chuyên nghiệp'],
+    ['HV', 'Học viên', 'HV hoặc Học viên'],
+    ['KH', 'Khác. Có thể ghi thêm tên đối tượng sau dấu gạch ngang.', 'KH - Nhân viên hợp đồng'],
+    ['Khóa học', 'Ghi đúng tên hoặc mã khóa đã dùng trong hệ thống. Có thể để trống.', 'K2026'],
+    ['Ngày sinh', 'Dùng dạng ngày của Excel hoặc chữ theo dd/mm/yyyy. Có thể để trống.', '15/03/1998'],
+    ['Mã học viên', 'Hệ thống tự cấp mã theo đối tượng khi nhập danh sách.', 'KH0001']
+];
 
-    document.getElementById('excelFile').value = '';
-
-    document.getElementById('duplicateWarning').style.display = 'none';
-
-    document.getElementById('importBtn').textContent = '📥 Nhập';
-
+function resetStudentImport() {
+    studentImportFile = null;
     pendingImportData = [];
+    document.getElementById('duplicateWarning').style.display = 'none';
+    document.getElementById('duplicateList').replaceChildren();
+    document.getElementById('importBtn').textContent = '📥 Nhập';
+}
 
-    duplicatesFound = [];
-
+function openImportModal() {
+    document.getElementById('excelFile').value = '';
+    resetStudentImport();
     document.getElementById('importModal').classList.add('show');
-
 }
 
 function downloadExcelTemplate() {
+    if (typeof XLSX === 'undefined') return showToast('Thư viện Excel chưa tải được.', 'error');
+    const list = XLSX.utils.aoa_to_sheet([STUDENT_IMPORT_HEADERS]);
+    list['!cols'] = [30, 25, 30, 16, 18].map(wch => ({ wch }));
+    const guide = XLSX.utils.aoa_to_sheet([['HƯỚNG DẪN NHẬP DANH SÁCH HỌC VIÊN'], [], ...STUDENT_IMPORT_GUIDE]);
+    guide['!cols'] = [18, 95, 32].map(wch => ({ wch }));
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, list, 'DS');
+    XLSX.utils.book_append_sheet(workbook, guide, 'Hướng dẫn');
+    XLSX.writeFile(workbook, 'Mau_hoc_vien.xlsx');
+    showToast('Đã tải mẫu học viên.', 'success');
+}
 
-    const data = [['Họ và tên', 'Đơn vị', 'Đối tượng', 'Khóa học', 'Ngày sinh'], ['Nguyễn Văn A', 'Đại đội 1', 'HV', 'K2024', '15/03/1998']];
+function parseStudentExcelDate(value, date1904) {
+    const text = String(value ?? '').trim();
+    if (!text) return '';
+    let year, month, day;
+    if (typeof value === 'number') {
+        const date = XLSX.SSF.parse_date_code(value, { date1904 });
+        if (!date) return null;
+        ({ y: year, m: month, d: day } = date);
+    } else {
+        const display = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+        const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(text);
+        if (display) [, day, month, year] = display;
+        else if (iso) [, year, month, day] = iso;
+        else return null;
+    }
+    const pad = (number, length = 2) => String(number).padStart(length, '0');
+    const isoDate = `${pad(year, 4)}-${pad(month)}-${pad(day)}`;
+    const date = new Date(isoDate + 'T00:00:00Z');
+    return year > 0 && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === isoDate ? isoDate : null;
+}
 
-    const ws = XLSX.utils.aoa_to_sheet(data);
+function parseStudentExcelRows(rows, date1904) {
+    const students = [], duplicates = [], errors = [];
+    const roster = new Set(allStudents.map(studentIdentityKey));
+    rows.slice(1).forEach((row, index) => {
+        if (!row.slice(0, 5).some(cell => String(cell ?? '').trim())) return;
+        const line = index + 2;
+        const name = String(row[0] ?? '').trim();
+        const unit = String(row[1] ?? '').trim();
+        const type = readStudentObject(String(row[2] ?? '').trim() || 'HV');
+        const dob = parseStudentExcelDate(row[4], date1904);
+        const problem = !name || !unit ? 'Cần đủ họ và tên, đơn vị.'
+            : !type ? 'Đối tượng cần ghi theo hướng dẫn SQ, CN, HV hoặc KH.'
+            : dob === null ? 'Ngày sinh cần là ngày hợp lệ theo dd/mm/yyyy.' : '';
+        if (problem) {
+            errors.push({ line, message: problem });
+            return;
+        }
+        const student = {
+            name, unit, object: type.label, objectGroup: type.prefix,
+            course: String(row[3] ?? '').trim(), dob
+        };
+        const key = studentIdentityKey(student);
+        if (roster.has(key)) duplicates.push({ line, message: name + ' · ' + unit });
+        else {
+            roster.add(key);
+            students.push(student);
+        }
+    });
+    return { students, duplicates, errors };
+}
 
-    ws['!cols'] = [{wch: 25}, {wch: 20}, {wch: 15}, {wch: 15}, {wch: 15}];
-
-    const wb = XLSX.utils.book_new();
-
-    XLSX.utils.book_append_sheet(wb, ws, 'DS');
-
-    XLSX.writeFile(wb, 'Mau_hoc_vien.xlsx');
-
-    showToast('Đã tải mẫu', 'success');
-
+function showStudentImportNotes(title, entries) {
+    document.querySelector('#duplicateWarning b').textContent = title;
+    const list = document.getElementById('duplicateList');
+    list.replaceChildren(...entries.map(({ line, message }) => {
+        const item = document.createElement('div');
+        item.className = 'duplicate-item';
+        item.textContent = `Dòng ${line} · ${message}`;
+        return item;
+    }));
+    document.getElementById('duplicateWarning').style.display = 'block';
 }
 
 async function processExcelImport() {
-
-    if (pendingImportData.length > 0 && duplicatesFound.length > 0) return importStudents();
-
-    const fi = document.getElementById('excelFile');
-
-    if (!fi.files[0]) return showToast('Chọn file!', 'error');
-
-    const reader = new FileReader();
-
-    reader.onload = async function (e) {
-
-        try {
-
-            const data = new Uint8Array(e.target.result);
-
-            const wb = XLSX.read(data, { type: 'array' });
-
-            const ws = wb.Sheets[wb.SheetNames[0]];
-
-            const rows = XLSX.utils.sheet_to_json(ws, { header: 1 });
-
-            pendingImportData = []; duplicatesFound = [];
-
-            for (let i = 1; i < rows.length; i++) {
-
-                const r = rows[i];
-
-                if (!r[0] || !safeText(r[0]).trim()) continue;
-
-                const name = safeText(r[0]).trim();
-
-                const unit = safeText(r[1]).trim();
-
-                if (!unit) continue;
-
-                const type = safeText(r[2]).toUpperCase().trim() || 'HV';
-
-                const course = safeText(r[3]).trim();
-
-                const dateCol = safeText(r[4]).trim();
-
-                let dob = '';
-
-                if (dateCol) {
-
-                    const p = dateCol.split('/');
-
-                    if (p.length === 3) dob = `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
-
-                    else if (dateCol.includes('-')) dob = dateCol;
-
-                }
-
-                let object = 'Học viên', prefix = 'HV';
-
-                if (type === 'SQ') { object = 'Sĩ quan'; prefix = 'SQ'; }
-
-                else if (type === 'CN') { object = 'Chuyên nghiệp'; prefix = 'CN'; }
-
-                
-
-                const rowData = { name, unit, object, prefix, dob, course, row: i + 1 };
-
-                const isDup = allStudents.some(s => safeText(s.name).toLowerCase() === name.toLowerCase() && safeText(s.unit).toLowerCase() === unit.toLowerCase() && safeText(s.dob) === dob && safeText(s.object).toLowerCase() === object.toLowerCase() && safeText(s.course).toLowerCase() === course.toLowerCase());
-
-                if (isDup) duplicatesFound.push(rowData); else pendingImportData.push(rowData);
-
-            }
-
-            if (duplicatesFound.length > 0) {
-
-                document.getElementById('duplicateList').innerHTML = duplicatesFound.map(s => `<div class="duplicate-item"><b>Dòng ${s.row}:</b> ${escapeHtml(s.name)} - ${escapeHtml(s.unit)}</div>`).join('');
-
-                document.getElementById('duplicateWarning').style.display = 'block';
-
-                document.getElementById('importBtn').textContent = `✓ Nhập ${pendingImportData.length} (bỏ ${duplicatesFound.length} trùng)`;
-
-            } else if (pendingImportData.length > 0) {
-
-                await importStudents();
-
-            } else showToast('Không có dữ liệu hợp lệ!', 'error');
-
-        } catch (er) { showToast('Lỗi: ' + er.message, 'error'); }
-
-    };
-
-    reader.readAsArrayBuffer(fi.files[0]);
-
-}
-
-async function importStudents() {
-
-    if (!pendingImportData.length) return showToast('Không có HV!', 'warning');
-
-    showLoading(`Đang nhập ${pendingImportData.length} HV...`);
-
+    const input = document.getElementById('excelFile');
+    const button = document.getElementById('importBtn');
+    const file = input.files[0];
+    if (button.disabled) return;
+    if (!file) return showToast('Chọn tệp Excel.', 'error');
+    if (typeof XLSX === 'undefined') return showToast('Thư viện Excel chưa tải được.', 'error');
+    input.disabled = button.disabled = true;
+    let imported = 0;
+    let importing = false;
     try {
-
-        const counters = {};
-
-        allStudents.forEach(s => {
-
-            const p = safeText(s.code).substring(0, 2);
-
-            const n = parseInt(safeText(s.code).substring(2), 10) || 0;
-
-            if (!counters[p] || n > counters[p]) counters[p] = n;
-
-        });
-
-        for (let i = 0; i < pendingImportData.length; i += 500) {
-
-            const batch = db.batch();
-
-            const chunk = pendingImportData.slice(i, i + 500);
-
-            for (const sd of chunk) {
-
-                counters[sd.prefix] = (counters[sd.prefix] || 0) + 1;
-
-                const code = sd.prefix + String(counters[sd.prefix]).padStart(4, '0');
-
-                batch.set(db.collection('students').doc(code), {
-
-                    code, name: sd.name, unit: sd.unit, dob: sd.dob, object: sd.object, course: sd.course || '',
-
-                    password: await secureHash(DEFAULT_PASSWORD), passwordChanged: false, status: 'active',
-
-                    exams: 0, bestScore: 0, avgScore: 0, nameSearch: sd.name.toLowerCase(),
-
-                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
-
-                });
-
+        if (studentImportFile !== file) {
+            resetStudentImport();
+            const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+            const sheet = workbook.Sheets.DS || workbook.Sheets[workbook.SheetNames[0]];
+            if (!sheet) return showToast('Tệp Excel không có danh sách học viên.', 'error');
+            const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '', range: 0 });
+            const preview = parseStudentExcelRows(rows, workbook.Workbook?.WBProps?.date1904 === true);
+            if (preview.errors.length) {
+                showStudentImportNotes('Sửa các dòng sau rồi chọn lại tệp Excel.', preview.errors);
+                return;
             }
-
-            await batch.commit();
-
-            // Delay nhỏ giữa các batch để tránh Firestore rate limit
-            if (i + 500 < pendingImportData.length) await new Promise(r => setTimeout(r, 200));
-
+            if (preview.duplicates.length) {
+                showStudentImportNotes('Hồ sơ trùng sẽ được bỏ qua.', preview.duplicates);
+                if (!preview.students.length) return showToast('Tất cả hồ sơ trong tệp đều trùng.', 'warning');
+            }
+            if (!preview.students.length) return showToast('Chưa có học viên trong trang nhập.', 'warning');
+            studentImportFile = file;
+            pendingImportData = preview.students;
+            if (preview.duplicates.length) {
+                button.textContent = `Nhập ${pendingImportData.length} hồ sơ hợp lệ`;
+                return;
+            }
         }
 
-        showToast(`Nhập thành công ${pendingImportData.length} HV!`, 'success', 5000);
-
+        showLoading(`Đang nhập ${pendingImportData.length} học viên...`);
+        importing = true;
+        while (pendingImportData.length) {
+            const chunk = pendingImportData.slice(0, 100);
+            await createStudentsWithCodes(chunk);
+            pendingImportData.splice(0, chunk.length);
+            imported += chunk.length;
+        }
+        showToast(`Đã nhập ${imported} học viên.`, 'success', 5000);
         closeModal('importModal');
-
-        await loadStudentsFromDB(); loadStudents(); loadCourseFilter(); loadDashboard();
-
-    } catch (e) { showToast('Lỗi: ' + e.message, 'error'); } finally { hideLoading(); }
-
+        resetStudentImport();
+    } catch (error) {
+        if (importing && pendingImportData.length) button.textContent = `Nhập tiếp ${pendingImportData.length} hồ sơ`;
+        const progress = imported ? `Đã lưu ${imported} hồ sơ. ` : '';
+        showToast(progress + 'Lỗi nhập học viên: ' + error.message, 'error');
+    } finally {
+        input.disabled = button.disabled = false;
+        if (importing) hideLoading();
+        if (imported) {
+            loadCourseFilter();
+            loadStudents();
+            loadDashboard();
+        }
+    }
 }
 
 function exportToExcel() {
 
-    const exportData = filteredStudents.length ? filteredStudents : allStudents;
+    const exportData = filteredStudents;
 
     const data = [['STT', 'Mã HV/Tài khoản', 'Họ tên', 'Đơn vị', 'Khóa học', 'Ngày sinh', 'Đối tượng', 'Trạng thái', 'Lần thi', 'Điểm max', 'Điểm TB']];
 
@@ -8654,29 +8628,29 @@ function loadConfigGrading(grading) {
 function toggleConfigGrading() {
     const enabled = document.getElementById('configGradingEnabled').checked;
     document.getElementById('configGradingFields').hidden = !enabled;
-    if (enabled && !document.getElementById('configGradingRows').childElementCount) addConfigGradingRule();
+    if (enabled && !document.getElementById('configGradingRows').childElementCount) addConfigGradingRule({});
     updateConfigSummary();
 }
 
-function addConfigGradingRule(rule = {}) {
-    const row = document.createElement('div');
+function addConfigGradingRule(rule) {
+    const row = document.createElement('tr');
     row.className = 'grading-rule-row';
     row.innerHTML = `
-        <label class="form-group">Số câu đúng tối thiểu
-            <input type="number" min="0" step="1" class="grading-min-correct" placeholder="VD 21">
-        </label>
-        <label class="form-group">Thời gian tối đa (phút:giây)
-            <input type="text" class="grading-max-time" placeholder="VD 12:30">
-        </label>
-        <label class="form-group">Mức điểm (0–10)
-            <input type="text" inputmode="decimal" class="grading-points" placeholder="VD 8,5">
-        </label>
-        <button type="button" class="btn btn-danger btn-sm" aria-label="Xóa quy tắc">Xóa</button>`;
-    row.querySelector('.grading-min-correct').value = rule.minCorrect ?? '';
-    row.querySelector('.grading-max-time').value = rule.maxSeconds == null ? '' : formatExamDuration(rule.maxSeconds);
-    row.querySelector('.grading-points').value = rule.points ?? '';
-    row.querySelector('button').addEventListener('click', () => row.remove());
+        <td><input type="number" min="0" step="1" class="grading-min-correct" aria-label="Số câu đúng tối thiểu" placeholder="VD 21"></td>
+        <td><input type="text" class="grading-max-time" aria-label="Thời gian tối đa (phút:giây)" placeholder="VD 12:30"></td>
+        <td><input type="text" inputmode="decimal" class="grading-points" aria-label="Mức điểm (0–10)" placeholder="VD 8,5"></td>
+        <td><button type="button" class="btn btn-danger btn-sm" aria-label="Xóa quy tắc">Xóa</button></td>`;
+    const correct = row.querySelector('.grading-min-correct');
+    correct.value = rule?.minCorrect ?? '';
+    row.querySelector('.grading-max-time').value = rule?.maxSeconds == null ? '' : formatExamDuration(rule.maxSeconds);
+    row.querySelector('.grading-points').value = rule?.points ?? '';
+    row.querySelector('button').addEventListener('click', () => {
+        const adjacent = row.nextElementSibling || row.previousElementSibling;
+        row.remove();
+        (adjacent?.querySelector('input') || document.getElementById('addConfigGradingRuleBtn')).focus();
+    });
     document.getElementById('configGradingRows').appendChild(row);
+    if (!rule) correct.focus();
 }
 
 function readConfigGrading(set, previous) {
