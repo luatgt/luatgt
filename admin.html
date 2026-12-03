@@ -7712,7 +7712,12 @@ function exportToExcel() {
 
 }
 
+let cleanupStudentPrint = null;
+
 function printTable() {
+    cleanupStudentPrint?.();
+    clearTimeout(filterTimeout);
+    applyFilters(true);
 
     const now = new Date();
 
@@ -7720,11 +7725,18 @@ function printTable() {
 
     const fc = document.getElementById('filterCourse')?.value || '';
 
-    const q  = document.getElementById('searchAll')?.value  || '';
+    const q  = document.getElementById('searchAll')?.value.trim() || '';
 
     const fs = document.getElementById('filterStatus')?.value || '';
 
     const fo = document.getElementById('filterObject')?.value || '';
+
+    const statusLabel = fs === 'active' ? 'Hoạt động' : fs === 'locked' ? 'Đã khóa' : '';
+    const nameParts = [q, fc, fo, statusLabel]
+        .map(value => value.replace(/[<>:"/\\|?*\x00-\x1F]+/g, ' ')
+            .replace(/\s+/g, ' ').replace(/^[ .]+|[ .]+$/g, ''))
+        .filter(Boolean);
+    const fileTitle = ['DSHV', ...nameParts].join(' - ');
 
     const title = fc ? `DANH SÁCH HỌC VIÊN – ${fc.toUpperCase()}` : 'DANH SÁCH HỌC VIÊN';
 
@@ -7740,7 +7752,7 @@ function printTable() {
 
         if (fc) parts.push('Khóa: ' + fc);
 
-        if (fs) parts.push(fs === 'active' ? 'Hoạt động' : 'Đã khóa');
+        if (statusLabel) parts.push(statusLabel);
 
         if (fo) parts.push('Đối tượng: ' + fo);
 
@@ -7796,7 +7808,7 @@ function printTable() {
 
 <meta charset="UTF-8">
 
-<title>${title}</title>
+<title>${e(fileTitle)}</title>
 
 <style>
 
@@ -7958,9 +7970,9 @@ function printTable() {
 
 <div class="date">${ngay}</div>
 
-<div class="doc-title">${title}</div>
+<div class="doc-title">${e(title)}</div>
 
-<div class="doc-info">${info}</div>
+<div class="doc-info">${e(info)}</div>
 
 <table>
 
@@ -8020,18 +8032,40 @@ function printTable() {
 
 </html>`;
 
-    const printHtml = htmlContent.replace('</body>',
-        `<script>
-        window.addEventListener('load', () => window.print(), { once: true });
-        <\/script></body>`
-    );
-
     const iframe = document.createElement('iframe');
     iframe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;border:0;visibility:hidden;';
-    iframe.setAttribute('srcdoc', printHtml);
+    iframe.srcdoc = htmlContent;
+
+    let originalTitle;
+    function cleanup() {
+        if (cleanupStudentPrint !== cleanup) return;
+        cleanupStudentPrint = null;
+        clearTimeout(cleanupTimer);
+        window.removeEventListener('afterprint', afterPrint);
+        if (originalTitle !== undefined && document.title === fileTitle) document.title = originalTitle;
+        iframe.remove();
+    }
+    function afterPrint() {
+        setTimeout(cleanup, 0);
+    }
+
+    cleanupStudentPrint = cleanup;
+    const cleanupTimer = setTimeout(cleanup, 120000);
+    iframe.addEventListener('load', () => {
+        const printWindow = iframe.contentWindow;
+        printWindow.addEventListener('afterprint', afterPrint, { once: true });
+        window.addEventListener('afterprint', afterPrint, { once: true });
+        originalTitle = document.title;
+        // Chromium đề xuất tên PDF từ tiêu đề tab đã mở hộp thoại in.
+        document.title = fileTitle;
+        try {
+            printWindow.print();
+        } catch (error) {
+            cleanup();
+            throw error;
+        }
+    }, { once: true });
     document.body.appendChild(iframe);
-    // Tự động dọn iframe sau 2 phút (đủ để in xong)
-    setTimeout(() => { if (iframe.parentNode) document.body.removeChild(iframe); }, 120000);
 }
 
 // ==========================================
