@@ -24,8 +24,379 @@
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
-  <script src="room-timing.js"></script>
-  <script src="exam-scoring.js"></script>
+  <script>
+// room-timing.js
+const EXAM_TIME_ZONE = 'Asia/Ho_Chi_Minh';
+const EXAM_DAY_MS = 86400000;
+const ROOM_STATUS_LABELS = {
+  scheduled: 'Sắp diễn ra', open: 'Đang diễn ra', closed: 'Đã kết thúc', invalid: 'Lịch chưa hợp lệ'
+};
+
+function roomTimestampMillis(value) {
+  if (typeof value?.toMillis === 'function') return value.toMillis();
+  if (typeof value?.toDate === 'function') return value.toDate().getTime();
+  if (Number.isFinite(value?.seconds)) return value.seconds * 1000 + (value.nanoseconds || 0) / 1000000;
+  return value == null || value === '' ? NaN : new Date(value).getTime();
+}
+
+function getRoomStatus(room, now = Date.now()) {
+  if (!room || room.status === 'closed') return 'closed';
+  const startAt = roomTimestampMillis(room.startAt);
+  const endAt = roomTimestampMillis(room.endAt);
+  if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt) return 'invalid';
+  if (now >= endAt) return 'closed';
+  if (room.status === 'open') return 'open';
+  if (room.status === 'scheduled') return now < startAt ? 'scheduled' : 'open';
+  return 'invalid';
+}
+
+function roomOpeningTime(room) {
+  const scheduled = roomTimestampMillis(room.startAt);
+  const manual = room.roomSignal?.type === 'room_opened' ? roomTimestampMillis(room.roomSignal.at) : NaN;
+  if (Number.isFinite(manual)) return manual;
+  const opened = roomTimestampMillis(room.openedAt);
+  return Number.isFinite(opened) && opened < scheduled ? opened : scheduled;
+}
+
+function getRoomEntryStatus(room, now = Date.now()) {
+  const status = getRoomStatus(room, now);
+  if (status !== 'open') return status;
+  const lateMinutes = Number(room.lateEntryMinutes);
+  return lateMinutes > 0 && now > roomOpeningTime(room) + lateMinutes * 60000 ? 'late' : 'open';
+}
+
+const roomDateTimeFormatter = new Intl.DateTimeFormat('vi-VN', {
+  timeZone: EXAM_TIME_ZONE, day: '2-digit', month: '2-digit', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+});
+
+function formatRoomDateTime(value) {
+  const time = roomTimestampMillis(value);
+  return Number.isFinite(time) ? roomDateTimeFormatter.format(time) : '—';
+}
+
+function roomDateTimeInputValue(value) {
+  const time = roomTimestampMillis(value);
+  return Number.isFinite(time) ? new Date(time + 7 * 3600000).toISOString().slice(0, 16) : '';
+}
+
+function roomDayMillis(day) {
+  return day ? Date.parse(day + 'T00:00:00+07:00') : NaN;
+}
+
+function roomSearchText(value) {
+  return String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '')
+    .toLocaleLowerCase('vi-VN').replace(/đ/g, 'd').trim();
+}
+
+function filterExamRooms(rooms, { scope = 'current', name = '', from = '', to = '' } = {}, now = Date.now()) {
+  const query = roomSearchText(name);
+  const fromMs = roomDayMillis(from);
+  const toMs = roomDayMillis(to);
+  return rooms.map(room => ({
+    room, status: getRoomStatus(room, now), startAt: roomTimestampMillis(room.startAt)
+  })).filter(({ room, status, startAt }) => {
+    if (scope === 'current' && status !== 'scheduled' && status !== 'open') return false;
+    if (scope !== 'current' && scope !== 'all' && scope !== status) return false;
+    if (query && !roomSearchText(room.title).includes(query)) return false;
+    if ((Number.isFinite(fromMs) || Number.isFinite(toMs)) && !Number.isFinite(startAt)) return false;
+    return (!Number.isFinite(fromMs) || startAt >= fromMs) &&
+      (!Number.isFinite(toMs) || startAt < toMs + EXAM_DAY_MS);
+  }).sort((a, b) => {
+    const order = { open: 0, scheduled: 1, closed: 2, invalid: 3 };
+    const stateOrder = order[a.status] - order[b.status];
+    if (stateOrder) return stateOrder;
+    if (a.status === 'closed') return (b.startAt || 0) - (a.startAt || 0);
+    return (a.startAt || 0) - (b.startAt || 0);
+  });
+}
+
+function nextRoomChange(rooms, now = Date.now()) {
+  let next = Infinity;
+  for (const room of rooms) {
+    const status = getRoomStatus(room, now);
+    if (status === 'scheduled') next = Math.min(next, roomTimestampMillis(room.startAt));
+    if (status === 'open') next = Math.min(next, roomTimestampMillis(room.endAt));
+  }
+  return Number.isFinite(next) ? Math.min(2147483647, next - now) : null;
+}
+
+function matchesRoomEligibility(room, student) {
+  const eligibility = room.eligibility;
+  if (!eligibility || eligibility.type === 'all') return true;
+  const key = value => String(value ?? '').normalize('NFC').trim().toLocaleLowerCase('vi-VN');
+  const value = key(student[eligibility.type]);
+  return Boolean(value) && Array.isArray(eligibility.values) && eligibility.values.some(item => key(item) === value);
+}
+
+const ROOM_ENTRY_MESSAGES = {
+  closed: 'Phòng thi đã đóng hoặc hết giờ.',
+  late: 'Đã hết thời gian cho phép vào thi muộn.',
+  invalid: 'Lịch phòng thi chưa hợp lệ. Vui lòng liên hệ giám thị.'
+};
+</script>
+  <script>
+// presence.js
+const PRESENCE_HEARTBEAT_MS = 20000;
+const PRESENCE_STALE_MS = 90000;
+const PRESENCE_ACTIVITY_LABELS = {
+  home: 'Trang chủ cá nhân', rooms: 'Sảnh phòng thi', details: 'Đang xem thông tin phòng',
+  history: 'Xem lịch sử thi', select: 'Trang chọn đề', waiting: 'Phòng chờ',
+  countdown: 'Đếm ngược vào thi', exam: 'Đang thi', submitting: 'Đang lưu bài',
+  submitted: 'Đã nộp bài', saveError: 'Lỗi lưu bài', offline: 'Đã thoát'
+};
+const PRESENCE_ACTIVE_ATTEMPTS = new Set(['exam', 'submitting']);
+const PRESENCE_WAITING = new Set(['waiting', 'countdown']);
+
+function presenceActivity(data) {
+  if (Object.hasOwn(PRESENCE_ACTIVITY_LABELS, data.activity)) return data.activity;
+  const labels = {
+    'đang thi': 'exam', 'đang làm bài': 'exam', 'phòng chờ': 'waiting',
+    'đã nộp bài': 'submitted', 'đã nộp': 'submitted', 'đã thoát': 'offline',
+    'xem lịch sử thi': 'history', 'trang chọn đề': 'select', 'sảnh phòng thi': 'rooms'
+  };
+  return labels[String(data.currentSection || '').trim().toLowerCase()] || 'home';
+}
+
+function presenceIsOnline(data, now = Date.now()) {
+  const last = roomTimestampMillis(data.lastActive);
+  return data.isOnline === true && presenceActivity(data) !== 'offline' &&
+    Number.isFinite(last) && Math.abs(now - last) < PRESENCE_STALE_MS;
+}
+
+function createStudentPresence(db, { code, getName, onSignal, initialActivity = 'home' }) {
+  const ref = db.collection('presence').doc(code);
+  const leaseKey = 'luatgtPresence_' + code;
+  const owner = globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
+  const priorities = { exam: 3, submitting: 3, waiting: 2, countdown: 2 };
+  let activity = initialActivity;
+  let roomId = null;
+  let getDetails = () => ({});
+  let interval = null;
+  let paused = false;
+  let stopped = false;
+  let lastSignalKey = '';
+  let signalUnsub = null;
+  let leaseOwned = false;
+
+  function readLease() {
+    try { return JSON.parse(localStorage.getItem(leaseKey) || 'null'); }
+    catch (_) { return null; }
+  }
+
+  function claimLease() {
+    const lease = readLease();
+    const priority = priorities[activity] || 1;
+    const now = Date.now();
+    if (lease && lease.owner !== owner && (lease.priority > priority || (lease.priority === priority && (!lease.hidden || document.hidden))) &&
+        now - lease.at < PRESENCE_STALE_MS) {
+      leaseOwned = false;
+      return false;
+    }
+    try { localStorage.setItem(leaseKey, JSON.stringify({ owner, priority, at: now, hidden: document.hidden })); }
+    catch (_) {}
+    leaseOwned = true;
+    return true;
+  }
+
+  function ownsLease() {
+    const lease = readLease();
+    return lease ? lease.owner === owner : leaseOwned;
+  }
+
+  function releaseLease() {
+    if (leaseOwned && ownsLease()) {
+      try { localStorage.removeItem(leaseKey); } catch (_) {}
+    }
+    leaseOwned = false;
+  }
+
+  function payload(status) {
+    return {
+      studentCode: code, studentName: getName() || '', userType: 'student',
+      activity: status, currentSection: PRESENCE_ACTIVITY_LABELS[status],
+      isOnline: status !== 'offline', lastActive: firebase.firestore.FieldValue.serverTimestamp(),
+      tabHidden: status !== 'offline' && document.hidden,
+      examRoomId: status === 'offline' ? null : roomId,
+      currentRoomId: status === 'offline' ? null : roomId,
+      examSetCode: '', examSetName: '', examStartTime: null, examDeadlineAt: null,
+      currentQuestion: null, totalQuestions: null, answeredCount: null, timeRemaining: null, examElapsedSec: null,
+      ...(PRESENCE_ACTIVE_ATTEMPTS.has(status) || status === 'saveError' ? getDetails() : {})
+    };
+  }
+
+  function publish() {
+    if (paused || stopped || !claimLease()) return;
+    ref.set(payload(activity), { merge: true }).catch(error => console.warn('Không thể cập nhật trạng thái học viên:', error.code));
+  }
+
+  function pause() {
+    paused = true;
+    clearInterval(interval);
+    releaseLease();
+  }
+
+  function resume() {
+    if (stopped) return;
+    paused = false;
+    clearInterval(interval);
+    interval = setInterval(publish, PRESENCE_HEARTBEAT_MS);
+    publish();
+  }
+
+  function setActivity(status, targetRoom = null, details = () => ({})) {
+    activity = status;
+    roomId = targetRoom;
+    getDetails = details;
+    publish();
+  }
+
+  async function stop(offline = false) {
+    if (stopped) return;
+    const shouldMarkOffline = offline && ownsLease();
+    stopped = true;
+    pause();
+    if (signalUnsub) signalUnsub();
+    document.removeEventListener('visibilitychange', publish);
+    window.removeEventListener('pagehide', pause);
+    window.removeEventListener('pageshow', resume);
+    if (shouldMarkOffline) {
+      await ref.set(payload('offline'), { merge: true }).catch(error => console.warn('Không thể cập nhật đăng xuất:', error.code));
+    }
+  }
+
+  if (onSignal) {
+    signalUnsub = ref.onSnapshot(snap => {
+      if (paused || stopped || !ownsLease() || !snap.exists) return;
+      const signal = snap.data()?.adminSignal;
+      if (!signal || (signal.roomId && signal.roomId !== roomId)) return;
+      const sentAt = roomTimestampMillis(signal.sentAt);
+      if (!Number.isFinite(sentAt) || Date.now() - sentAt > 30000) return;
+      const key = signal.id || sentAt + '/' + signal.type + '/' + signal.message;
+      if (key === lastSignalKey || !onSignal(signal, activity)) return;
+      lastSignalKey = key;
+    }, error => console.warn('Không thể nhận tín hiệu giám thị:', error.code));
+  }
+  document.addEventListener('visibilitychange', publish);
+  window.addEventListener('pagehide', pause);
+  window.addEventListener('pageshow', resume);
+  resume();
+  return { setActivity, publish, stop };
+}
+</script>
+  <script>
+// exam-scoring.js
+const EXAM_POINT_SCALE = 10;
+const examPointFormatter = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
+
+function parseExamPoints(value) {
+  const text = String(value ?? '').trim();
+  return /^\d{1,2}(?:[.,]\d{1,2})?$/.test(text) ? Number(text.replace(',', '.')) : NaN;
+}
+
+function parseExamTimeLimit(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const parts = /^(\d{1,3})(?::([0-5]\d))?$/.exec(text);
+  return parts ? Number(parts[1]) * 60 + Number(parts[2] || 0) : NaN;
+}
+
+function formatExamPoints(value) {
+  return `${examPointFormatter.format(value)}/${EXAM_POINT_SCALE}`;
+}
+
+function formatExamDuration(seconds) {
+  if (seconds == null || seconds === '') return '—';
+  const total = Number(seconds);
+  if (!Number.isInteger(total) || total < 0) return '—';
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function getExamDurationSeconds(set, defaultMinutes = 19) {
+  const minutes = Number(set.examTime || set.duration || set.timeLimit || defaultMinutes);
+  return Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes * 60) : defaultMinutes * 60;
+}
+
+function getGradedExamLayout(set) {
+  const total = Number(set.totalQuestions || set.questionCount || 0);
+  const criticalCount = Number(set.lietCount ?? set.lietQuestion ?? set.criticalCount ?? set.numLiet ?? 0);
+  const groupDetails = Array.isArray(set.groupDetails) ? set.groupDetails : [];
+  const groupCounts = groupDetails.map(group => Number(group.count ?? group.questionCount ?? 0));
+  const positions = Array.isArray(set.lietPositions) ? set.lietPositions.map(Number) : [];
+
+  if (!Number.isInteger(total) || total <= 0) throw new Error('Hãy nhập tổng số câu của đề thi.');
+  if (!Number.isInteger(criticalCount) || criticalCount < 0 || criticalCount > total) {
+    throw new Error('Số câu liệt phải từ 0 đến tổng số câu của đề.');
+  }
+  const normalCount = total - criticalCount;
+  if (groupCounts.some(count => !Number.isInteger(count) || count < 0) ||
+      (groupCounts.length && groupCounts.reduce((sum, count) => sum + count, 0) !== normalCount)) {
+    throw new Error(`Tổng phân bổ các nhóm phải bằng ${normalCount} câu thường sau khi trừ câu liệt.`);
+  }
+  if (positions.length && (positions.length !== criticalCount || new Set(positions).size !== positions.length ||
+      positions.some(position => !Number.isInteger(position) || position < 1 || position > total))) {
+    throw new Error('Hãy nhập đủ vị trí câu liệt, mỗi vị trí khác nhau và nằm trong đề thi.');
+  }
+  return { total, criticalCount, normalCount, groupCounts, positions };
+}
+
+function validateExamGrading(config, totalQuestions, durationSeconds) {
+  if (config?.enabled !== true) return null;
+  const { passPoints, rules } = config;
+  if (!Number.isFinite(passPoints) || passPoints <= 0 || passPoints > EXAM_POINT_SCALE) {
+    throw new Error('Điểm đạt phải lớn hơn 0 và không vượt quá 10.');
+  }
+  if (!Array.isArray(rules) || rules.length === 0) throw new Error('Hãy thêm ít nhất một quy tắc chấm điểm.');
+
+  const usedConditions = new Set();
+  const checkedRules = rules.map((rule, index) => {
+    const { minCorrect, maxSeconds, points } = rule || {};
+    const row = `Quy tắc ${index + 1}`;
+    if (!Number.isInteger(minCorrect) || minCorrect < 0 || minCorrect > totalQuestions) {
+      throw new Error(`${row} cần số câu đúng tối thiểu từ 0 đến ${totalQuestions}.`);
+    }
+    if (maxSeconds !== null && (!Number.isInteger(maxSeconds) || maxSeconds < 1 || maxSeconds > durationSeconds)) {
+      throw new Error(`${row} cần thời gian tối đa hợp lệ đến ${formatExamDuration(durationSeconds)}. Có thể để trống nếu không giới hạn.`);
+    }
+    if (!Number.isFinite(points) || points < 0 || points > EXAM_POINT_SCALE) {
+      throw new Error(`${row} cần mức điểm từ 0 đến 10.`);
+    }
+    const condition = `${minCorrect}/${maxSeconds}`;
+    if (usedConditions.has(condition)) throw new Error(`${row} bị trùng điều kiện với một quy tắc trước đó.`);
+    usedConditions.add(condition);
+    return { minCorrect, maxSeconds, points };
+  });
+  if (!checkedRules.some(rule => rule.points >= passPoints)) {
+    throw new Error('Cần có ít nhất một quy tắc cho điểm bằng hoặc cao hơn ngưỡng đạt.');
+  }
+  return { enabled: true, passPoints, rules: checkedRules };
+}
+
+function evaluateExamGrading(grading, correct, elapsedMs) {
+  if (!grading) return null;
+  let matchedRule = null;
+  for (const rule of grading.rules) {
+    if (correct >= rule.minCorrect && (rule.maxSeconds === null || elapsedMs <= rule.maxSeconds * 1000) &&
+        (!matchedRule || rule.points > matchedRule.points)) {
+      matchedRule = rule;
+    }
+  }
+  return { points: matchedRule?.points ?? 0, passPoints: grading.passPoints, matchedRule, elapsedMs };
+}
+
+function describeExamGrading(result) {
+  const rule = result?.matchedRule;
+  if (!rule) return 'Bài làm chưa đạt điều kiện của quy tắc nào.';
+  const time = rule.maxSeconds === null ? '' : ` · tối đa ${formatExamDuration(rule.maxSeconds)}`;
+  return `Từ ${rule.minCorrect} câu đúng${time}`;
+}
+
+function normalizeExamAnswer(value, answerCount) {
+  const text = String(value ?? '').trim().toUpperCase();
+  const index = /^[A-E]$/.test(text) ? text.charCodeAt(0) - 64 : /^\d+$/.test(text) ? Number(text) : NaN;
+  return Number.isInteger(index) && index >= 1 && index <= answerCount ? index : null;
+}
+</script>
   <style>
     /* ===== RESET & BASE ===== */
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1223,9 +1594,7 @@
   function showConfirmLogout() { document.getElementById("confirmLogoutModal").classList.add("show"); }
   function closeConfirmLogout() { document.getElementById("confirmLogoutModal").classList.remove("show"); }
   async function doLogout() {
-    if (IS_STUDENT && db && studentCode) {
-      try { await db.collection('presence').doc(studentCode).set({ isOnline:false }, { merge:true }); } catch(_){}
-    }
+    await _testPresence?.stop(true);
     try { if (auth?.currentUser) await auth.signOut(); } catch(_){}
     const keep = {};
     for (let i=0; i<localStorage.length; i++) {
@@ -1554,7 +1923,7 @@
     currentIdx = 0;
     examStartTime = new Date(startedAt);
     examSubmitted = false;
-    examClock = { startedTick: performance.now(), durationMs };
+    examClock = { startedTick: performance.now(), durationMs, maxDurationMs: prepared.durationSeconds * 1000 };
     timerSec = Math.ceil(durationMs / 1000);
     const info = document.getElementById('examGradingRequirement');
     info.hidden = !examGrading;
@@ -1662,6 +2031,7 @@
   function goTo(idx) {
     if (idx < 0 || idx >= questions.length) return;
     renderQuestion(idx);
+    if (IS_STUDENT) updatePresenceState();
   }
 
   // ── Question map ────────────────────────────────────────────────
@@ -1768,7 +2138,11 @@
   async function submitExam(autoSubmit) {
     if (examSubmitted || !examClock) return;
     const elapsedMs = getExamElapsedMs();
+    const details = getExamPresenceDetails(elapsedMs);
     examSubmitted = true;
+    _testPresence?.setActivity('submitting', _waitRoomId, () => details);
+    UnsubManager.remove('activeRoom');
+
     if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
     document.getElementById('customConfirmSubmit').classList.remove('show');
 
@@ -1853,41 +2227,32 @@
         console.error("❌ Lỗi lưu examResults:", e.code, e.message);
       }
 
-      if (saveOk) {
-        try {
-          const stuRef = db.collection("students").doc(studentCode);
-          const stuSnap = await stuRef.get();
-          if (stuSnap.exists) {
-            const stuData = stuSnap.data();
-            const prevBest = stuData.bestScore || 0;
-            const prevExams = stuData.exams || stuData.totalExams || 0;
-            const prevAvg = stuData.avgScore || 0;
-            const newBest = Math.max(prevBest, correct);
-            const newExams = prevExams + 1;
-            const newAvg = Math.round((prevAvg * prevExams + correct) / newExams);
-            await stuRef.update({
-              exams: newExams, totalExams: newExams,
-              bestScore: newBest, avgScore: newAvg,
-              lastScore: correct, lastPassed: passed,
-              lastExamDate: firebase.firestore.FieldValue.serverTimestamp(),
-              lastSetCode: set.code||set.id,
-              lastSetName: set.name||set.title||""
-            });
-          }
-        } catch(e) { console.warn("⚠️ Không cập nhật được students doc:", e.code); }
-      }
     }
 
-    if (IS_STUDENT && db) {
-      try {
-        await db.collection('presence').doc(studentCode).set({
-          isOnline: true, currentSection: 'Đã nộp bài', tabHidden: false,
-          lastActive: firebase.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
-      } catch(_){}
-    }
-
+    _testPresence?.setActivity(saveOk ? 'submitted' : 'saveError', _waitRoomId, () => details);
+    if (saveOk) updateStudentExamSummary({ set, correct, passed });
     showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, gradingResult, saveOk, saveError, savedDocId });
+    return saveOk;
+  }
+
+  function updateStudentExamSummary({ set, correct, passed }) {
+    const studentId = localStorage.getItem('studentId') || studentCode;
+    const ref = db.collection('students').doc(studentId);
+    db.runTransaction(async transaction => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists) return;
+      const data = snap.data();
+      const previous = Number(data.exams ?? data.totalExams) || 0;
+      const avg = Number(data.avgScore) || 0;
+      transaction.update(ref, {
+        exams: previous + 1, totalExams: previous + 1,
+        bestScore: Math.max(Number(data.bestScore) || 0, correct),
+        avgScore: Math.round((avg * previous + correct) / (previous + 1)),
+        lastScore: correct, lastPassed: passed,
+        lastExamDate: firebase.firestore.FieldValue.serverTimestamp(),
+        lastSetCode: set.code || set.id, lastSetName: set.name || set.title || ''
+      });
+    }).catch(error => console.warn('Không thể cập nhật thống kê học viên:', error.code || error.message));
   }
 
   // ── Result page ─────────────────────────────────────────────────
@@ -1988,97 +2353,75 @@
   // ================================================================
   // PRESENCE
   // ================================================================
-  let _presenceRef      = null;
-  let _presenceHbTimer  = null;
-  let _tabHiddenSince   = null;
-  let _signalUnsub      = null;
-  let _presenceStarted  = false;
+  let _testPresence = null;
+
+  function startTestPresence() {
+    if (!IS_STUDENT || !db || !studentCode || _testPresence) return;
+    _testPresence = createStudentPresence(db, {
+      code: studentCode, getName: () => studentName, initialActivity: 'select',
+      onSignal(signal, activity) {
+        if (signal.type === 'warning' || signal.type === 'broadcast') {
+          showAdminWarning(signal.message);
+          return true;
+        }
+        if (signal.type === 'force_end' && activity === 'exam' && examStartTime && !examSubmitted) {
+          if (signal.attemptStartedAt && signal.attemptStartedAt !== examStartTime.getTime()) return false;
+          if (!signal.attemptStartedAt && roomTimestampMillis(signal.sentAt) < examStartTime.getTime()) return false;
+          showAdminWarning('⚠ ' + signal.message);
+          submitExam(true);
+          return true;
+        }
+        return false;
+      }
+    });
+  }
+
+  function clearWaitingEntry(roomId) {
+    if (!roomId || !IS_STUDENT || !db || !studentCode) return;
+    const ref = db.collection('examRooms').doc(roomId);
+    const batch = db.batch();
+    batch.update(ref.collection('registrations').doc(studentCode), { inWaitingRoom: false });
+    batch.delete(ref.collection('waitingRoom').doc(studentCode));
+    batch.commit().catch(error => console.warn('Không thể cập nhật lượt rời phòng chờ:', error.code));
+  }
+
+  function getExamPresenceDetails(elapsedMs = getExamElapsedMs()) {
+    return {
+      examSetCode: selectedSet?.code || selectedSet?.id || '',
+      examSetName: selectedSet?.name || selectedSet?.title || '',
+      examStartTime: examStartTime.getTime(),
+      examDeadlineAt: examStartTime.getTime() + examClock.durationMs,
+      currentQuestion: currentIdx + 1,
+      totalQuestions: questions.length,
+      answeredCount: userAnswers.filter(answer => answer !== null).length,
+      timeRemaining: Math.max(0, Math.ceil((examClock.durationMs - elapsedMs) / 1000)),
+      examElapsedSec: Math.ceil(elapsedMs / 1000)
+    };
+  }
 
   function startExamPresence() {
-    if (!IS_STUDENT || !db || !studentCode || _presenceStarted) return;
-    _presenceStarted = true;
-    _presenceRef = db.collection('presence').doc(studentCode);
-    _sendPresence(true);
-    if (_presenceHbTimer) clearInterval(_presenceHbTimer);
-    _presenceHbTimer = setInterval(() => _sendPresence(false), 20000);
-
-    const activeRoomId = _waitRoomId;
-    if (activeRoomId && db) {
-      UnsubManager.add('activeRoom', db.collection('examRooms').doc(activeRoomId).onSnapshot(snap => {
-        if (!snap.exists) return;
-        const data = snap.data();
-        const signal = data?.roomSignal;
-        if (signal?.type === 'room_closed' && !examSubmitted) {
-          const signalAt = signal.at?.toDate ? signal.at.toDate() : new Date(signal.at);
-          if (Date.now() - signalAt.getTime() < 30000) {
-            _handleRoomClosed(signal.message || 'Giám thị đã đóng phòng thi. Bài thi của bạn được nộp tự động.');
-          }
-        }
-      }, () => {}));
-    }
-
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
-        _tabHiddenSince = Date.now();
-        _presenceRef.set({ tabHidden: true, lastActive: firebase.firestore.FieldValue.serverTimestamp() }, { merge:true }).catch(()=>{});
+    if (!IS_STUDENT || !db || !studentCode) return;
+    _testPresence?.setActivity('exam', _waitRoomId, getExamPresenceDetails);
+    if (!_waitRoomId) return;
+    clearWaitingEntry(_waitRoomId);
+    UnsubManager.add('activeRoom', db.collection('examRooms').doc(_waitRoomId).onSnapshot(snap => {
+      if (examSubmitted) return;
+      if (snap.metadata?.fromCache) return;
+      const room = snap.exists ? snap.data() : null;
+      const end = roomTimestampMillis(room?.endAt);
+      if (Number.isFinite(end)) {
+        examClock.durationMs = Math.max(0, Math.min(examClock.maxDurationMs, end - examStartTime.getTime()));
+      }
+      if (getRoomStatus(room) === 'closed') {
+        _handleRoomClosed(room?.roomSignal?.message || 'Phòng đã đóng. Hệ thống đang tự động nộp bài.');
       } else {
-        const ms = _tabHiddenSince ? Date.now()-_tabHiddenSince : 0;
-        _tabHiddenSince = null;
-        _presenceRef.set({ tabHidden:false, tabReturnedAfterMs:ms, lastActive: firebase.firestore.FieldValue.serverTimestamp() }, { merge:true }).catch(()=>{});
+        tickExamTimer();
+        updatePresenceState();
       }
-    });
-
-    if (_signalUnsub) _signalUnsub();
-    UnsubManager.add('signal', _presenceRef.onSnapshot(snap => {
-      if (!snap.exists) return;
-      const signal = snap.data()?.adminSignal;
-      if (!signal?.sentAt) return;
-      const sentAt = signal.sentAt?.toDate ? signal.sentAt.toDate() : new Date(signal.sentAt);
-      if (Date.now() - sentAt.getTime() > 5000) return;
-      if (signal.type === 'warning' || signal.type === 'broadcast') showAdminWarning(signal.message);
-      else if (signal.type === 'force_end' && !examSubmitted) {
-        showAdminWarning('⚠ ' + signal.message);
-        submitExam(true);
-      }
-      _presenceRef.update({ adminSignal: firebase.firestore.FieldValue.delete() }).catch(()=>{});
-    }));
-
-    window.addEventListener('beforeunload', () => {
-      if (_signalUnsub) _signalUnsub();
-      _presenceRef.set({ isOnline:false, currentSection:'Đã thoát', tabHidden:false }, { merge:true });
-    });
+    }, error => console.warn('Không thể theo dõi phòng đang thi:', error.code)));
   }
 
-  function _sendPresence(isFirst) {
-    if (!_presenceRef || !studentCode) return;
-    const answered = userAnswers.filter(a=>a!==null).length;
-    const payload = {
-      isOnline:        true,
-      studentCode,
-      studentName:     studentName || '',
-      userType:        'student',
-      currentSection:  examSubmitted ? 'Đã nộp bài' : (examStartTime ? 'Đang thi' : 'Trang chọn đề'),
-      tabHidden:       document.hidden,
-      lastActive:      firebase.firestore.FieldValue.serverTimestamp(),
-      _clientTime:     Date.now(),
-    };
-    if (examStartTime && !examSubmitted) {
-      payload.examSetCode      = selectedSet?.code || selectedSet?.id || '';
-      payload.examSetName      = selectedSet?.name || selectedSet?.title || '';
-      payload.currentQuestion  = currentIdx + 1;
-      payload.totalQuestions   = questions.length;
-      payload.answeredCount    = answered;
-      payload.timeRemaining    = timerSec;
-      if (_waitRoomId) {
-        payload.examRoomId = _waitRoomId;
-        if (isFirst) payload.examStartTime = firebase.firestore.FieldValue.serverTimestamp();
-      }
-    }
-    if (isFirst) payload.startAt = firebase.firestore.FieldValue.serverTimestamp();
-    _presenceRef.set(payload, { merge:true }).catch(()=>{});
-  }
-
-  function updatePresenceState() { _sendPresence(false); }
+  function updatePresenceState() { _testPresence?.publish(); }
 
   function showAdminWarning(message) {
     let modal = document.getElementById('adminWarningModal');
@@ -2105,9 +2448,10 @@
   // ================================================================
   function startTestSessionMonitor() {
     if (!IS_STUDENT || !db || !studentCode) return;
-    const myToken = localStorage.getItem('sessionToken_' + studentCode);
+    const studentId = localStorage.getItem('studentId') || studentCode;
+    const myToken = localStorage.getItem('sessionToken_' + studentId) || localStorage.getItem('sessionToken_' + studentCode);
     if (!myToken) return;
-    UnsubManager.add('sessions', db.collection('sessions').doc(studentCode).onSnapshot(snap => {
+    UnsubManager.add('sessions', db.collection('sessions').doc(studentId).onSnapshot(snap => {
       if (!snap.exists) return;
       const serverToken = snap.data()?.token;
       if (serverToken && serverToken !== myToken) {
@@ -2120,6 +2464,8 @@
           document.getElementById('kickoutTitle').textContent = 'Phiên đăng nhập bị thay thế';
           document.getElementById('kickoutMessage').textContent = 'Tài khoản của bạn vừa được đăng nhập từ một thiết bị khác. Phiên này đã bị kết thúc.';
           if (modal) modal.classList.add('show');
+          _testPresence?.stop();
+          UnsubManager.remove('sessions');
           let s = 5;
           const cdEl = document.getElementById('kickoutCountdown');
           setInterval(() => {
@@ -2137,7 +2483,8 @@
   document.addEventListener("DOMContentLoaded", async () => {
     try {
       if (IS_STUDENT && studentCode) {
-        const _tok = localStorage.getItem('sessionToken_' + studentCode);
+        const studentId = localStorage.getItem('studentId') || studentCode;
+        const _tok = localStorage.getItem('sessionToken_' + studentId) || localStorage.getItem('sessionToken_' + studentCode);
         if (!_tok) {
           localStorage.removeItem('userType');
           localStorage.removeItem('studentCode');
@@ -2146,50 +2493,14 @@
         }
       }
       await setupUI();
+      if (IS_STUDENT && db && studentCode) {
+        await ensureAuth();
+        startTestPresence();
+        startTestSessionMonitor();
+      }
       const roomId = IS_STUDENT ? new URLSearchParams(location.search).get('roomId') : null;
       if (roomId) await checkRoomWaiting(roomId);
       else await loadSets();
-      const section = roomId ? 'Phòng chờ' : 'Trang chọn đề';
-      if (IS_STUDENT && db && studentCode) {
-        _presenceRef = db.collection('presence').doc(studentCode);
-        _presenceRef.set({
-          isOnline: true, studentCode, studentName: studentName||'',
-          userType: 'student', currentSection: section, examRoomId: roomId,
-          tabHidden: false, lastActive: firebase.firestore.FieldValue.serverTimestamp(),
-          startAt: firebase.firestore.FieldValue.serverTimestamp(), _clientTime: Date.now()
-        }, { merge: true }).catch(()=>{});
-
-        setInterval(() => {
-          if (_presenceStarted) return;
-          if (_presenceRef) _presenceRef.set({
-            isOnline:true, currentSection: section, tabHidden: document.hidden,
-            lastActive: firebase.firestore.FieldValue.serverTimestamp(), _clientTime: Date.now()
-          }, { merge:true }).catch(()=>{});
-        }, 20000);
-
-        if (_signalUnsub) _signalUnsub();
-        UnsubManager.add('signal', _presenceRef.onSnapshot(snap => {
-          if (!snap.exists) return;
-          const signal = snap.data()?.adminSignal;
-          if (!signal?.sentAt) return;
-          const sentAt = signal.sentAt?.toDate ? signal.sentAt.toDate() : new Date(signal.sentAt);
-          if (Date.now() - sentAt.getTime() > 5000) return;
-          if (signal.type === 'warning' || signal.type === 'broadcast') {
-            showAdminWarning(signal.message);
-          } else if (signal.type === 'force_end' && !examSubmitted) {
-            showAdminWarning('⚠ ' + signal.message);
-            submitExam(true);
-          }
-          _presenceRef.update({ adminSignal: firebase.firestore.FieldValue.delete() }).catch(()=>{});
-        }));
-
-        window.addEventListener('beforeunload', () => {
-          if (!_presenceStarted && _presenceRef)
-            _presenceRef.set({ isOnline:false, currentSection:'Đã thoát' }, { merge:true });
-        });
-      }
-
-      if (IS_STUDENT) startTestSessionMonitor();
 
       if (IS_GUEST && db) {
         try {
@@ -2294,6 +2605,7 @@
         return;
       }
 
+      _testPresence?.setActivity('waiting', roomId);
       UnsubManager.add('waitRoom', ref.onSnapshot(snap => {
         if (!snap.exists) {
           _showWaitError('Phòng thi không tồn tại.');
@@ -2302,9 +2614,8 @@
         _waitRoomData = { ...snap.data(), id: snap.id };
         const room = _waitRoomData;
         document.getElementById('wrRoomTitle').textContent = room.title || 'Phòng thi';
-        const format = value => new Date(roomTimestampMillis(value)).toLocaleString('vi-VN');
         document.getElementById('wrRoomMeta').textContent =
-          (room.setName || room.setCode || '—') + ' · ' + format(room.startAt) + ' → ' + format(room.endAt);
+          (room.setName || room.setCode || '—') + ' · ' + formatRoomDateTime(room.startAt) + ' → ' + formatRoomDateTime(room.endAt);
         if (_waitCdInterval === null) _waitCdInterval = setInterval(_tickWaitRoom, 200);
         _tickWaitRoom();
       }, error => _showWaitError('Không thể theo dõi phòng thi: ' + (error.message || error.code))));
@@ -2341,6 +2652,7 @@
 
     const banner = document.getElementById('wrBanner');
     if (status === 'scheduled') {
+      if (_openingDeadline !== null) _testPresence?.setActivity('waiting', _waitRoomId);
       _openingDeadline = null;
       _showWaitPanel('wrCountdownPanel');
       banner.style.background = 'linear-gradient(135deg,#1d3557,#264a8a,#2a9d8f)';
@@ -2349,12 +2661,13 @@
       const time = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
       document.getElementById('wrCountdownDisplay').textContent =
         time.map(value => String(value).padStart(2, '0')).join(':');
-      document.getElementById('wrCountdownDate').textContent = 'Giờ mở ' + new Date(startAt).toLocaleString('vi-VN');
+      document.getElementById('wrCountdownDate').textContent = 'Giờ mở ' + formatRoomDateTime(startAt);
       return;
     }
 
     if (_openingDeadline === null) {
       _openingDeadline = now + ROOM_OPEN_COUNTDOWN_MS;
+      _testPresence?.setActivity('countdown', _waitRoomId);
       _showWaitPanel('wrOpeningPanel');
       banner.style.background = 'linear-gradient(135deg,#198754,#0d6efd)';
     }
@@ -2436,28 +2749,15 @@
       <div style="width:100px;height:100px;background:linear-gradient(135deg,#dc3545,#c82333);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:52px;">🔒</div>
       <div style="font-size:26px;font-weight:900;">Phòng thi đã đóng!</div>
       <div style="font-size:15px;opacity:.85;max-width:360px;line-height:1.7;">${esc(message)}</div>
-      <div style="font-size:13px;opacity:.6;">Đang lưu kết quả và quay về phòng chờ...</div>
-      <div style="width:220px;height:7px;background:rgba(255,255,255,.2);border-radius:4px;overflow:hidden;">
-        <div id="roomClosedBar" style="height:100%;background:white;width:100%;border-radius:4px;"></div>
-      </div>`;
+      <div style="font-size:13px;opacity:.6;">Đang lưu kết quả...</div>`;
     document.body.appendChild(overlay);
-    setTimeout(() => {
-      const bar = document.getElementById('roomClosedBar');
-      if (bar) { bar.style.transition = 'width 3s linear'; bar.style.width = '0%'; }
-    }, 100);
-    const submission = submitExam(true);
-    setTimeout(async () => {
-      await submission;
-      setTimeout(() => {
-        location.href = _waitRoomId
-          ? 'test.html?' + new URLSearchParams({ roomId: _waitRoomId }).toString()
-          : 'test.html';
-      }, 3000);
-    }, 3200);
+    submitExam(true).finally(() => overlay.remove());
   }
 
   function _showWaitError(message) {
     _waitRoomFailed = true;
+    _testPresence?.setActivity('details');
+    clearWaitingEntry(_waitRoomId);
     clearInterval(_waitCdInterval);
     _waitCdInterval = null;
     _openingDeadline = null;
