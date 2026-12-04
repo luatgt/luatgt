@@ -10,6 +10,8 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/9.23.0/firebase-storage-compat.js"></script>
+<script defer src="study-materials.js"></script>
 <script>
 // qr-code.js
 // ================================================================
@@ -845,6 +847,32 @@ tbody tr:hover { background: var(--bg-hover); box-shadow: inset 3px 0 0 var(--ac
 
 .section-card .section-title { font-size: 14px; font-weight: 700; color: var(--text-primary); margin-bottom: 14px; display: flex; align-items: center; gap: 8px; padding-bottom: 10px; border-bottom: 2px solid var(--accent); }
 
+/* Tài liệu ôn tập */
+#study_materials [hidden] { display: none; }
+#studyAdminFields { border: 0; min-width: 0; }
+.study-admin-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 0 16px; }
+.study-admin-full { grid-column: 1 / -1; }
+#studyAdminForm :is(input:not([type=checkbox]), textarea, select) {
+    width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--bg-input); color: var(--text-primary); font: inherit; font-size: 14px;
+}
+#studyAdminForm textarea { min-height: 72px; resize: vertical; }
+.study-admin-hint, .study-admin-info small { display: block; margin-top: 5px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.study-admin-check { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; cursor: pointer; }
+.study-admin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.study-admin-actions a { text-decoration: none; }
+.study-admin-actions button:disabled { opacity: .55; cursor: default; transform: none; }
+.study-admin-status { font-size: 13px; color: var(--text-secondary); }
+.study-admin-status:empty { display: none; }
+#studyAdminFeedback { margin-top: 12px; }
+#studyAdminList { list-style: none; }
+.study-admin-entry { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 14px 0; border-top: 1px solid var(--border); }
+.study-admin-info { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.study-admin-info p { font-size: 13px; margin-top: 5px; white-space: pre-line; }
+@media (max-width: 560px) {
+    .study-admin-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
 .info-section { border-left: 4px solid var(--accent); padding: 16px; border-radius: 6px; margin-bottom: 20px; background: var(--bg-card); }
 
 .groups-section { border-left: 4px solid var(--success); padding: 16px; border-radius: 6px; margin-bottom: 20px; background: var(--bg-card); }
@@ -1611,6 +1639,11 @@ const LIVE_MONITOR_CSS = `
 
                 <span class="menu-text">Quản lý đề thi</span>
 
+            </button>
+
+            <button onclick="showPage('study_materials',this)">
+                <span class="menu-icon" aria-hidden="true">📚</span>
+                <span class="menu-text">Tài liệu ôn tập</span>
             </button>
 
             <button onclick="showPage('results',this)">
@@ -4722,6 +4755,73 @@ D. Đáp án D
 
     </div>
 
+    <section id="study_materials" class="page" aria-labelledby="studyAdminHeading">
+        <div class="page-header">
+            <h2 id="studyAdminHeading">Quản lý tài liệu ôn tập</h2>
+            <button type="button" class="btn btn-primary" id="studyAdminAdd" data-study-action="add">+ Thêm tài liệu</button>
+        </div>
+
+        <form id="studyAdminForm" class="box" hidden>
+            <h3 id="studyAdminFormHeading">Thêm tài liệu</h3>
+            <fieldset id="studyAdminFields" class="study-admin-fields">
+                <div class="form-group">
+                    <label for="studyAdminTitle">Tên tài liệu</label>
+                    <input id="studyAdminTitle" type="text" maxlength="150" required>
+                </div>
+                <div class="form-group">
+                    <label for="studyAdminCategory">Nhóm tài liệu</label>
+                    <select id="studyAdminCategory">
+                        <option value="moto">Mô tô</option>
+                        <option value="oto">Ô tô</option>
+                    </select>
+                </div>
+                <div class="form-group study-admin-full">
+                    <label for="studyAdminDescription">Mô tả (không bắt buộc)</label>
+                    <textarea id="studyAdminDescription" maxlength="500" rows="2"></textarea>
+                </div>
+                <div class="form-group">
+                    <label for="studyAdminSource">Nguồn tài liệu</label>
+                    <select id="studyAdminSource">
+                        <option value="file">Tải tệp lên</option>
+                        <option value="link">Dùng liên kết HTTPS</option>
+                    </select>
+                </div>
+                <div class="form-group study-admin-full" id="studyAdminFileGroup">
+                    <label for="studyAdminFile">Tệp tài liệu</label>
+                    <input id="studyAdminFile" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx" aria-describedby="studyAdminFileHint studyAdminCurrentFile">
+                    <small class="study-admin-hint" id="studyAdminFileHint">PDF, Word, Excel, PowerPoint · Tối đa 100 MB</small>
+                    <small class="study-admin-hint" id="studyAdminCurrentFile"></small>
+                </div>
+                <div class="form-group study-admin-full" id="studyAdminLinkGroup" hidden>
+                    <label for="studyAdminUrl">Liên kết tải tài liệu</label>
+                    <input id="studyAdminUrl" type="url" inputmode="url" maxlength="2000" placeholder="https://…">
+                </div>
+                <label class="study-admin-check study-admin-full">
+                    <input id="studyAdminPublish" type="checkbox" checked> Hiển thị trong danh sách của học viên
+                </label>
+                <div class="study-admin-actions study-admin-full">
+                    <button type="submit" class="btn btn-primary">Lưu tài liệu</button>
+                    <button type="button" class="btn btn-outline" data-study-action="cancel">Hủy</button>
+                </div>
+            </fieldset>
+            <p id="studyAdminFeedback" class="study-admin-status" role="status"></p>
+        </form>
+
+        <div class="box">
+            <div class="toolbar">
+                <label for="studyAdminFilter">Nhóm</label>
+                <select id="studyAdminFilter">
+                    <option value="all">Tất cả</option>
+                    <option value="moto">Mô tô</option>
+                    <option value="oto">Ô tô</option>
+                </select>
+                <button type="button" class="btn btn-outline" data-study-action="refresh">Làm mới</button>
+            </div>
+            <p id="studyAdminListStatus" class="study-admin-status" role="status">Đang tải danh mục…</p>
+            <ul id="studyAdminList" aria-label="Danh sách tài liệu"></ul>
+        </div>
+    </section>
+
     <div id="system" class="page">
 
       <div class="box">
@@ -5082,7 +5182,8 @@ const firebaseConfig = {
 
     authDomain: "thi-luat-giao-thong.firebaseapp.com",
 
-    projectId: "thi-luat-giao-thong"
+    projectId: "thi-luat-giao-thong",
+    storageBucket: "thi-luat-giao-thong.appspot.com"
 
 };
 
@@ -5856,6 +5957,8 @@ function showPage(id, btn) {
 
         case 'question_sets': loadQuestionSets(); break;
 
+        case 'study_materials': openAdminStudyMaterials(); break;
+
         case 'results': loadAllExamResults(); break;
 
         case 'notifications': loadNotificationsFromDB(); break;
@@ -5887,6 +5990,35 @@ function showPage(id, btn) {
 
     }
 
+}
+
+let adminStudyMaterials = null;
+
+function openAdminStudyMaterials() {
+    if (!window.StudyMaterials) {
+        document.getElementById('studyAdminListStatus').textContent = 'Chưa tải được study-materials.js. Hãy tải lại trang.';
+        return;
+    }
+    if (!adminStudyMaterials) {
+        adminStudyMaterials = window.StudyMaterials.connectAdmin({
+            db,
+            panel: document.getElementById('study_materials'),
+            isAdmin: () => !!auth.currentUser && ADMIN_EMAILS.includes(auth.currentUser.email),
+            timestamp: () => firebase.firestore.FieldValue.serverTimestamp(),
+            confirm: showConfirm,
+            notify: showToast,
+            storage: () => {
+                if (typeof firebase.storage !== 'function') {
+                    throw new Error('Chưa tải được Firebase Storage. Hãy tải lại trang hoặc dùng liên kết HTTPS.');
+                }
+                const client = firebase.storage();
+                client.setMaxOperationRetryTime(20000);
+                client.setMaxUploadRetryTime(60000);
+                return client;
+            }
+        });
+    }
+    adminStudyMaterials.refresh();
 }
 
 // =========================================================
