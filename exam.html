@@ -11,6 +11,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script defer src="study-materials.js"></script>
 <script>
 // room-timing.js
 const EXAM_TIME_ZONE = 'Asia/Ho_Chi_Minh';
@@ -568,6 +569,33 @@ header {
 .action-btn:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(0,0,0,0.2); }
 .btn-start { background: linear-gradient(135deg, #2a9d8f, #1a7a6e); }
 .btn-detail { background: linear-gradient(135deg, #457b9d, #1d3557); }
+.btn-study { background: #345f79; }
+.study-library { margin-top: 20px; }
+.study-library[hidden] { display: none; }
+.study-library-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.study-library-filters button {
+  padding: 8px 18px; border-radius: 8px; border: 1px solid var(--border);
+  background: #fff; color: var(--blue); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer;
+}
+.study-library-filters button[aria-pressed=true] { background: var(--blue); color: #fff; border-color: var(--blue); }
+.study-library-status { color: var(--muted); font-size: 14px; }
+.study-library-status:empty { display: none; }
+.study-library-list { list-style: none; }
+.study-library-item {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px 18px; padding: 14px 0; border-top: 1px solid var(--border);
+}
+.study-library-info { flex: 1 1 210px; min-width: 0; overflow-wrap: anywhere; }
+.study-library-info h4 { font-size: 15px; }
+.study-library-info p, .study-library-info small {
+  display: block; margin-top: 4px; color: var(--muted); font-size: 13px; white-space: pre-line;
+}
+.study-library-download {
+  display: inline-block; padding: 8px 13px; border-radius: 8px; text-decoration: none;
+  background: var(--blue); color: #fff; font-size: 13px; font-weight: 700;
+}
+.study-library-download:hover { background: #294e75; }
+.study-library-unavailable { color: var(--muted); font-size: 13px; }
 /* ===== NOTIFICATIONS PANEL ===== */
 .notif-panel .card-header { background: linear-gradient(135deg, #f4a261, #e76f51); cursor: pointer; user-select: none; }
 .notif-panel .card-header h3 { color: white; }
@@ -1129,6 +1157,10 @@ header { padding-top: env(safe-area-inset-top); }
         <button class="action-btn btn-detail" onclick="location.href='exam_detail.html'">
           📈 Thống kê chi tiết
         </button>
+        <button class="action-btn btn-study" type="button" id="studentStudyTrigger"
+                aria-controls="studentStudyMaterials" aria-expanded="false" onclick="toggleStudentStudyMaterials()">
+          📚 Tài liệu ôn tập
+        </button>
         <button class="action-btn" onclick="showRoomsPage()" style="background:linear-gradient(135deg,#1a2744,#264a8a);position:relative;">
           🏫 Phòng thi Online
           <span id="roomBadgeCount" style="display:none;position:absolute;top:8px;right:10px;background:#e63946;color:white;font-size:10px;font-weight:800;padding:2px 7px;border-radius:20px;min-width:20px;text-align:center;">0</span>
@@ -1137,6 +1169,19 @@ header { padding-top: env(safe-area-inset-top); }
           ▶ Làm bài kiểm tra
         </button>
       </div>
+      <section id="studentStudyMaterials" class="card study-library" aria-labelledby="studentStudyHeading" hidden>
+        <div class="card-header">
+          <h3 id="studentStudyHeading">Tài liệu ôn tập</h3>
+        </div>
+        <div class="card-body">
+          <div class="study-library-filters" role="group" aria-label="Nhóm tài liệu">
+            <button type="button" data-study-category="moto" aria-pressed="true">Mô tô</button>
+            <button type="button" data-study-category="oto" aria-pressed="false">Ô tô</button>
+          </div>
+          <p class="study-library-status" data-study-list-status role="status"></p>
+          <ul class="study-library-list" data-study-list aria-label="Danh sách tài liệu ôn tập"></ul>
+        </div>
+      </section>
     </div>
   </div>
 </div>
@@ -1331,6 +1376,27 @@ async function ensureAuth() {
     console.warn('[ensureAuth] Thất bại:', e.code || e.message);
     return null;
   }
+}
+
+let studentStudyToggle = null;
+
+function toggleStudentStudyMaterials() {
+  if (!window.StudyMaterials) {
+    const panel = document.getElementById('studentStudyMaterials');
+    panel.hidden = false;
+    panel.querySelector('[data-study-list-status]').textContent = 'Chưa tải được danh mục. Hãy tải lại trang.';
+    document.getElementById('studentStudyTrigger').setAttribute('aria-expanded', 'true');
+    return;
+  }
+  if (!studentStudyToggle) {
+    studentStudyToggle = window.StudyMaterials.connectStudent({
+      db,
+      ensureAuth,
+      panel: document.getElementById('studentStudyMaterials'),
+      trigger: document.getElementById('studentStudyTrigger')
+    });
+  }
+  studentStudyToggle();
 }
 
 async function _doEnsureAuth() {
