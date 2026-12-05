@@ -317,27 +317,60 @@ function getExamDurationSeconds(set, defaultMinutes = 19) {
   return Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes * 60) : defaultMinutes * 60;
 }
 
-function getGradedExamLayout(set) {
-  const total = Number(set.totalQuestions || set.questionCount || 0);
-  const criticalCount = Number(set.lietCount ?? set.lietQuestion ?? set.criticalCount ?? set.numLiet ?? 0);
-  const groupDetails = Array.isArray(set.groupDetails) ? set.groupDetails : [];
-  const groupCounts = groupDetails.map(group => Number(group.count ?? group.questionCount ?? 0));
-  const positions = Array.isArray(set.lietPositions) ? set.lietPositions.map(Number) : [];
+function getExamCriticalCount(set) {
+  return Number(set.lietCount ?? set.lietQuestion ?? set.criticalCount ?? set.numLiet ?? (set.hasLiet ? 1 : 0));
+}
 
-  if (!Number.isInteger(total) || total <= 0) throw new Error('Hãy nhập tổng số câu của đề thi.');
-  if (!Number.isInteger(criticalCount) || criticalCount < 0 || criticalCount > total) {
-    throw new Error('Số câu liệt phải từ 0 đến tổng số câu của đề.');
+function getExamGroupCounts(set) {
+  return (Array.isArray(set.groupDetails) ? set.groupDetails : []).map(group => Number(group.count ?? group.questionCount ?? 0));
+}
+
+function getSeparateLietCount(set, total, groupCounts) {
+  if (set.lietSeparateCount != null) return Number(set.lietSeparateCount);
+  const criticalCount = getExamCriticalCount(set);
+  if (!groupCounts.length) return criticalCount;
+  const allocated = groupCounts.reduce((sum, count) => sum + count, 0);
+  return Math.max(0, Math.min(criticalCount, total - allocated));
+}
+
+function getQuestionGroupIndex(question) {
+  if (question.groupIndex == null || question.groupIndex === '') return null;
+  const index = Number(question.groupIndex);
+  return Number.isInteger(index) ? index : null;
+}
+
+function isSeparateLietQuestion(question) {
+  return getQuestionGroupIndex(question) === -1;
+}
+
+function isLietQuestion(question) {
+  return isSeparateLietQuestion(question) || (question.isLiet ?? question.isLietQuestion) === true;
+}
+
+function getExamQuestionLayout(set, defaultTotal = 0) {
+  const total = Number(set.totalQuestions || set.questionCount || defaultTotal);
+  const criticalCount = getExamCriticalCount(set);
+  const groupCounts = getExamGroupCounts(set);
+  const separateCount = getSeparateLietCount(set, total, groupCounts);
+  const positions = criticalCount > 0 && Array.isArray(set.lietPositions) ? set.lietPositions.map(Number) : [];
+
+  if (!Number.isSafeInteger(total) || total <= 0) throw new Error('Hãy nhập tổng số câu của đề thi.');
+  if (!Number.isSafeInteger(criticalCount) || criticalCount < 0 || criticalCount > total) {
+    throw new Error('Số câu điểm liệt phải từ 0 đến tổng số câu của đề.');
   }
-  const normalCount = total - criticalCount;
-  if (groupCounts.some(count => !Number.isInteger(count) || count < 0) ||
-      (groupCounts.length && groupCounts.reduce((sum, count) => sum + count, 0) !== normalCount)) {
-    throw new Error(`Tổng phân bổ các nhóm phải bằng ${normalCount} câu thường sau khi trừ câu liệt.`);
+  if (!Number.isSafeInteger(separateCount) || separateCount < 0 || separateCount > criticalCount) {
+    throw new Error('Số câu lấy từ kho liệt riêng phải từ 0 đến số câu điểm liệt trong đề.');
+  }
+  const groupTotal = total - separateCount;
+  if (groupCounts.some(count => !Number.isSafeInteger(count) || count < 0) ||
+      (groupCounts.length && groupCounts.reduce((sum, count) => sum + count, 0) !== groupTotal)) {
+    throw new Error(`Tổng số câu lấy theo nhóm phải bằng ${groupTotal}. Đề có ${total} câu và dành ${separateCount} câu cho kho liệt riêng.`);
   }
   if (positions.length && (positions.length !== criticalCount || new Set(positions).size !== positions.length ||
-      positions.some(position => !Number.isInteger(position) || position < 1 || position > total))) {
-    throw new Error('Hãy nhập đủ vị trí câu liệt, mỗi vị trí khác nhau và nằm trong đề thi.');
+      positions.some(position => !Number.isSafeInteger(position) || position < 1 || position > total))) {
+    throw new Error('Điền đủ vị trí câu điểm liệt khác nhau trong phạm vi đề, hoặc để trống tất cả để bốc vị trí ngẫu nhiên.');
   }
-  return { total, criticalCount, normalCount, groupCounts, positions };
+  return { total, criticalCount, separateCount, groupCounts, positions };
 }
 
 function validateExamGrading(config, totalQuestions, durationSeconds) {
@@ -396,6 +429,301 @@ function normalizeExamAnswer(value, answerCount) {
   const index = /^[A-E]$/.test(text) ? text.charCodeAt(0) - 64 : /^\d+$/.test(text) ? Number(text) : NaN;
   return Number.isInteger(index) && index >= 1 && index <= answerCount ? index : null;
 }
+</script>
+<script>
+// Bốc câu hỏi và lưu đề cố định. Cùng bản mã được nhúng vào admin.html và test.html.
+const ExamPapers = (() => {
+  function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+  function pickRandom(arr, n) {
+    return shuffle([...arr]).slice(0, Math.min(n, arr.length));
+  }
+
+  // Đọc ngân hàng mới nhất cho lượt thi tổ hợp hoặc đợt tạo đề cố định.
+  async function loadQuestionsForSet(db, set) {
+    const attempts = [
+      ['setCode', set.code], ['setCode', set.id],
+      ['setId', set.id], ['setId', set.code],
+      ['questionSetId', set.id], ['questionSetId', set.code],
+      ['examSetCode', set.code], ['examSetCode', set.id],
+      ['examSetId', set.id], ['examSetId', set.code]
+    ];
+    const tried = new Set();
+    let lastError = null;
+    for (const [field, value] of attempts) {
+      const key = field + ':' + value;
+      if (!value || tried.has(key)) continue;
+      tried.add(key);
+      try {
+        const snap = await db.collection('questions').where(field, '==', value).get({ source: 'server' });
+        if (!snap.empty) return snap.docs.map(doc => ({ ...doc.data(), docId: doc.id }));
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (set.id) {
+      try {
+        const snap = await db.collection('questionSets').doc(set.id).collection('questions').get({ source: 'server' });
+        if (!snap.empty) return snap.docs.map(doc => ({ ...doc.data(), docId: doc.id }));
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (lastError) throw new Error('Không đọc được ngân hàng câu hỏi. Vui lòng kiểm tra kết nối và quyền truy cập.');
+    throw new Error(`Không tìm thấy câu hỏi cho đề “${set.name || set.title || set.code || set.id}”.`);
+  }
+
+  function buildExamQuestions(set, layout, questionBank) {
+    const hasGroups = layout.groupCounts.length > 0;
+    const standalone = [];
+    // Bộ đề cũ không khai báo nhóm dùng chung một ngân hàng theo tổng số câu.
+    const useLegacyPool = !hasGroups && set.lietSeparateCount == null;
+    const counts = hasGroups ? layout.groupCounts : [layout.total - layout.separateCount];
+    const groups = counts.map((count, index) => ({
+      count, name: set.groupDetails?.[index]?.name || (hasGroups ? `Nhóm ${index + 1}` : 'Ngân hàng câu hỏi'),
+      normal: [], critical: [], minCritical: 0, maxCritical: 0
+    }));
+
+    for (const question of questionBank) {
+      const answers = Array.isArray(question.answers) ? question.answers : [];
+      const correctAnswer = normalizeExamAnswer(question.correctAnswer, answers.length);
+      if (answers.length < 2 || correctAnswer === null) continue;
+      const item = { ...question, correctAnswer };
+      const critical = isLietQuestion(item);
+      if (isSeparateLietQuestion(item) || (useLegacyPool && critical)) {
+        standalone.push(item);
+        continue;
+      }
+      const group = groups[hasGroups ? getQuestionGroupIndex(item) : 0];
+      if (group) (critical ? group.critical : group.normal).push(item);
+    }
+
+    if (standalone.length < layout.separateCount) {
+      throw new Error(`Kho liệt riêng cần ${layout.separateCount} câu nhưng chỉ có ${standalone.length} câu có đáp án hợp lệ.`);
+    }
+
+    let required = 0;
+    let capacity = 0;
+    for (const group of groups) {
+      const available = group.normal.length + group.critical.length;
+      if (available < group.count) {
+        throw new Error(`Nhóm “${group.name}” cần ${group.count} câu nhưng chỉ có ${available} câu có đáp án hợp lệ.`);
+      }
+      group.minCritical = Math.max(0, group.count - group.normal.length);
+      group.maxCritical = Math.min(group.count, group.critical.length);
+      group.selectedCritical = group.minCritical;
+      required += group.minCritical;
+      capacity += group.maxCritical;
+    }
+
+    const fromGroups = layout.criticalCount - layout.separateCount;
+    if (fromGroups < required) {
+      const shortage = groups.find(group => group.minCritical > 0);
+      const groupMessage = `Nhóm “${shortage.name}” cần ${shortage.count} câu nhưng chỉ có ${shortage.normal.length} câu thường.`;
+      throw new Error(`${groupMessage} Đề cần ít nhất ${required} câu liệt trong các nhóm, cấu hình đang chọn ${fromGroups}.`);
+    }
+    if (fromGroups > capacity) {
+      throw new Error(`Cần ${fromGroups} câu liệt trong các nhóm, nhưng chỉ lấy được ${capacity} theo cơ cấu hiện tại. Hãy kiểm tra các câu đã đánh dấu và chỉ tiêu nhóm.`);
+    }
+
+    // Chọn nhóm trước, rồi chọn các câu khác nhau trong mỗi nhóm.
+    // Giữ trước số câu liệt tối thiểu ở nhóm thiếu câu thường để cơ cấu luôn khả thi.
+    const eligible = groups.filter(group => group.selectedCritical < group.maxCritical);
+    for (let remaining = fromGroups - required; remaining > 0; remaining--) {
+      const index = Math.floor(Math.random() * eligible.length);
+      const group = eligible[index];
+      group.selectedCritical++;
+      if (group.selectedCritical === group.maxCritical) eligible.splice(index, 1);
+    }
+
+    const selected = [];
+    const criticalQuestions = pickRandom(standalone, layout.separateCount);
+    for (const group of groups) {
+      selected.push(...pickRandom(group.normal, group.count - group.selectedCritical));
+      criticalQuestions.push(...pickRandom(group.critical, group.selectedCritical));
+    }
+    shuffle(criticalQuestions);
+
+    const positions = layout.positions.length ? [...layout.positions].sort((a, b) => a - b)
+      : pickRandom(Array.from({ length: layout.total }, (_, index) => index + 1), layout.criticalCount).sort((a, b) => a - b);
+    positions.forEach((position, i) => {
+      selected.splice(position - 1, 0, { ...criticalQuestions[i], isLietQuestion: true });
+    });
+    return selected;
+  }
+
+  const collectionName = 'fixedPapers';
+  const maxWrites = 500;
+  const maxCreateCount = maxWrites - 2; // một bản ghi đợt tạo và một lần cập nhật bộ đề
+  const maxRequestBytes = 8 * 1024 * 1024;
+  const partLength = 220000; // số ký tự UTF-16, mỗi phần luôn nhỏ hơn 1 MiB sau khi mã hóa UTF-8
+
+  function count(set) {
+    const value = Number(set.fixedPaperCount);
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
+  }
+
+  function label(number) {
+    return 'Đề cố định ' + String(number).padStart(2, '0');
+  }
+
+  function fillOptions(select, total, selected = 1) {
+    select.replaceChildren();
+    const choices = document.createDocumentFragment();
+    for (let i = 1; i <= total; i++) choices.append(new Option(label(i), String(i)));
+    select.append(choices);
+    select.value = String(selected);
+  }
+
+  function splitSnapshot(value) {
+    const json = JSON.stringify(value);
+    const parts = [];
+    for (let start = 0; start < json.length;) {
+      let end = Math.min(start + partLength, json.length);
+      const last = json.charCodeAt(end - 1);
+      if (end < json.length && last >= 0xD800 && last <= 0xDBFF) end--;
+      parts.push(json.slice(start, end));
+      start = end;
+    }
+    return parts;
+  }
+
+  function draftPapers(set, requestedCount, bank) {
+    if (!Number.isSafeInteger(requestedCount) || requestedCount < 1 || requestedCount > maxCreateCount) {
+      throw new Error(`Nhập số đề cần tạo từ 1 đến ${maxCreateCount} trong một lần.`);
+    }
+    const layout = getExamQuestionLayout(set);
+    const durationSeconds = getExamDurationSeconds(set);
+    if (durationSeconds < 1) throw new Error('Thời gian làm bài phải lớn hơn 0.');
+    const scoring = validateExamGrading(set.grading, layout.total, durationSeconds);
+    const passScore = Number(set.passScore || set.minCorrect || Math.ceil(layout.total * 0.8));
+    if (!Number.isInteger(passScore) || passScore < 1 || passScore > layout.total) {
+      throw new Error('Số câu đúng tối thiểu của bộ đề chưa hợp lệ.');
+    }
+    const details = {
+      totalQuestions: layout.total,
+      criticalCount: layout.criticalCount,
+      durationSeconds,
+      passScore,
+      passRequireLiet: set.passRequireLiet !== false,
+      grading: scoring,
+      groupDetails: layout.groupCounts.map((count, index) => ({
+        count, name: String(set.groupDetails?.[index]?.name || `Nhóm ${index + 1}`)
+      }))
+    };
+    const drafts = [];
+    const encoder = new TextEncoder();
+    let writes = 2;
+    let bytes = 0;
+    for (let i = 0; i < requestedCount; i++) {
+      const questions = buildExamQuestions(set, layout, bank).map(q => ({
+        content: String(q.content || q.question || ''),
+        answers: q.answers.map(answer => String(answer ?? '')),
+        correctAnswer: q.correctAnswer,
+        isLiet: isLietQuestion(q),
+        imageUrl: String(q.imageUrl || ''),
+        groupIndex: getQuestionGroupIndex(q),
+        order: Number.isFinite(Number(q.order)) && q.order != null ? Number(q.order) : null
+      }));
+      const parts = splitSnapshot(questions);
+      writes += parts.length;
+      bytes += parts.reduce((sum, part) => sum + encoder.encode(JSON.stringify(part)).length + 1280, 0);
+      bytes += encoder.encode(JSON.stringify(details)).length;
+      if (writes > maxWrites || bytes > maxRequestBytes) {
+        throw new Error('Đợt tạo vượt dung lượng ghi của Firestore. Hãy giảm số đề mỗi lần tạo hoặc dùng đường dẫn cho ảnh nhúng dung lượng lớn.');
+      }
+      drafts.push({ details, parts });
+    }
+    return drafts;
+  }
+
+  async function appendPapers(db, setRef, requestId, drafts) {
+    const papers = setRef.collection(collectionName);
+    const receiptRef = papers.doc('generation-' + requestId);
+    try {
+      return await db.runTransaction(async transaction => {
+        const receipt = await transaction.get(receiptRef);
+        if (receipt.exists) return receipt.data();
+        const set = await transaction.get(setRef);
+        if (!set.exists) throw new Error('Bộ đề không còn tồn tại.');
+        if (set.data().deletingFixedPapers === true) throw new Error('Bộ đề đang được xóa.');
+        const first = count(set.data()) + 1;
+        const last = first + drafts.length - 1;
+        if (!Number.isSafeInteger(last)) throw new Error('Số thứ tự đề đã vượt giới hạn.');
+        drafts.forEach(({ details, parts }, offset) => {
+          const number = first + offset;
+          transaction.set(papers.doc(String(number)), {
+            type: 'paper', number, ...details, partCount: parts.length, data: parts[0]
+          });
+          parts.slice(1).forEach((data, index) => transaction.set(papers.doc(number + '-' + (index + 1)), {
+            type: 'part', number, index: index + 1, data
+          }));
+        });
+        const result = { type: 'generation', first, last };
+        transaction.set(receiptRef, result);
+        transaction.update(setRef, { fixedPaperCount: last });
+        return result;
+      });
+    } catch (error) {
+      // Nếu kết nối mất sau khi máy chủ đã lưu, nhận lại kết quả của chính đợt tạo này.
+      try {
+        const receipt = await receiptRef.get({ source: 'server' });
+        if (receipt.exists) return receipt.data();
+      } catch (_) {}
+      throw error;
+    }
+  }
+
+  async function readHeader(setRef, number) {
+    if (!Number.isSafeInteger(number) || number < 1) throw new Error('Chọn một đề cố định hợp lệ.');
+    const snapshot = await setRef.collection(collectionName).doc(String(number)).get({ source: 'server' });
+    if (!snapshot.exists) throw new Error('Đề cố định này chưa có dữ liệu.');
+    const paper = snapshot.data();
+    if (paper.type !== 'paper' || paper.number !== number ||
+        !Number.isSafeInteger(paper.partCount) || paper.partCount < 1 || paper.partCount > maxCreateCount ||
+        !Number.isSafeInteger(paper.totalQuestions) || paper.totalQuestions < 1 ||
+        !Number.isSafeInteger(paper.durationSeconds) || paper.durationSeconds < 1 ||
+        !Number.isSafeInteger(paper.passScore) || paper.passScore < 1 || paper.passScore > paper.totalQuestions ||
+        !Number.isSafeInteger(paper.criticalCount) || paper.criticalCount < 0 || paper.criticalCount > paper.totalQuestions ||
+        typeof paper.data !== 'string') {
+      throw new Error('Dữ liệu cấu hình của đề cố định chưa hợp lệ.');
+    }
+    return paper;
+  }
+
+  async function readPaper(setRef, number) {
+    const paper = await readHeader(setRef, number);
+    const collection = setRef.collection(collectionName);
+    const additional = await Promise.all(Array.from({ length: paper.partCount - 1 }, async (_, offset) => {
+      const index = offset + 1;
+      const snapshot = await collection.doc(number + '-' + index).get({ source: 'server' });
+      const part = snapshot.data();
+      if (part?.type !== 'part' || part.number !== number || part.index !== index || typeof part.data !== 'string') {
+        throw new Error('Thiếu một phần dữ liệu của đề cố định.');
+      }
+      return part.data;
+    }));
+    let questions;
+    try { questions = JSON.parse(paper.data + additional.join('')); }
+    catch (_) { throw new Error('Không đọc được nội dung của đề cố định.'); }
+    if (!Array.isArray(questions) || questions.length !== paper.totalQuestions || questions.some(q =>
+      !q || !Array.isArray(q.answers) || q.answers.length < 2 ||
+      normalizeExamAnswer(q.correctAnswer, q.answers.length) !== q.correctAnswer
+    ) || questions.filter(isLietQuestion).length !== paper.criticalCount) {
+      throw new Error('Danh sách câu hỏi của đề cố định chưa đầy đủ hoặc có đáp án không hợp lệ.');
+    }
+    const { data, ...metadata } = paper;
+    return { ...metadata, questions };
+  }
+
+  return { collectionName, maxCreateCount, count, label, fillOptions, loadQuestionsForSet, buildExamQuestions,
+    draftPapers, appendPapers, readHeader, readPaper };
+})();
 </script>
   <style>
     /* ===== RESET & BASE ===== */
@@ -569,6 +897,12 @@ function normalizeExamAnswer(value, answerCount) {
     .modal-rules li { margin-bottom: 6px; line-height: 1.5; }
     .modal-desc { background: #f8fafc; border: 1px solid var(--border); padding: 14px; border-radius: 12px; margin-bottom: 14px; font-size: 14px; color: var(--muted); line-height: 1.6; }
     .modal-groups { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+    .fixed-paper-choice { margin-bottom: 12px; }
+    .fixed-paper-choice[hidden] { display: none; }
+    .fixed-paper-choice label { display: block; font-size: 13px; font-weight: 700; color: var(--blue); margin-bottom: 4px; }
+    .fixed-paper-choice select { width: 100%; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; background: white; color: var(--blue); font: inherit; font-size: 14px; }
+    .fixed-paper-choice p { font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .fixed-paper-choice p:empty { display: none; }
     .mg-chip { background: #e0e7ff; color: var(--accent); padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; }
     .mg-chip.liet-chip { background: #fee2e2; color: var(--red); }
     .modal-btns { display: flex; gap: 14px; margin-top: 20px; }
@@ -1093,8 +1427,8 @@ function normalizeExamAnswer(value, answerCount) {
     }
     .cc-cancel { background: #f1f4f8; color: var(--blue); }
     .cc-cancel:hover { background: #e0e7ff; }
-    .cc-ok { background: linear-gradient(135deg, var(--green), #1a7a6e); color: white; }
-    .cc-ok:hover { opacity: .9; }
+    .cc-ok, .cc-continue { background: linear-gradient(135deg, var(--green), #1a7a6e); color: white; }
+    .cc-ok:hover, .cc-continue:hover { opacity: .9; }
     .cc-unanswered-list {
       background: #fff3cd;
       border: 1px solid #ffc107;
@@ -1105,6 +1439,19 @@ function normalizeExamAnswer(value, answerCount) {
       color: #856404;
       text-align: left;
     }
+
+    #criticalNavigationDialog {
+      position: fixed;
+      inset: 0;
+      margin: auto;
+      width: calc(100% - 32px);
+      max-height: calc(100% - 32px);
+      overflow-y: auto;
+      border: none;
+    }
+    #criticalNavigationDialog::backdrop { background: rgba(0,0,0,.55); }
+    #criticalNavigationDialog[data-unanswered="true"] #criticalNavigationMessage { color: #805500; }
+    #criticalNavigationDialog .cc-time-note { font-size: 12px; margin: 0 0 14px; }
 
     html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
     body { -webkit-overflow-scrolling: touch; }
@@ -1252,6 +1599,11 @@ function normalizeExamAnswer(value, answerCount) {
     <div class="modal-content">
       <h3 id="mTitle"></h3>
       <div class="modal-desc" id="mDesc"></div>
+      <div class="fixed-paper-choice" id="mFixedPaperChoice" hidden>
+        <label for="mFixedPaperSelect">Chọn đề cố định</label>
+        <select id="mFixedPaperSelect" onchange="refreshFixedPaperChoice()"></select>
+        <p id="mFixedPaperStatus" role="status"></p>
+      </div>
       <div class="modal-info-grid">
         <div class="mig-item"><b>Số câu</b><span id="mQuestions">0</span></div>
         <div class="mig-item"><b>⏱ Thời gian</b><span id="mTime">0'</span></div>
@@ -1380,11 +1732,24 @@ function normalizeExamAnswer(value, answerCount) {
     </div>
   </div>
 
+  <dialog class="custom-confirm-box" id="criticalNavigationDialog"
+          aria-labelledby="criticalNavigationTitle" aria-describedby="criticalNavigationMessage criticalNavigationTiming">
+    <div class="cc-icon" aria-hidden="true">⚠️</div>
+    <h3 id="criticalNavigationTitle">Câu điểm liệt</h3>
+    <p id="criticalNavigationMessage"></p>
+    <p class="cc-time-note" id="criticalNavigationTiming">Đồng hồ vẫn chạy trong lúc xác nhận.</p>
+    <div class="cc-btns">
+      <button type="button" class="cc-cancel" onclick="this.closest('dialog').close()" autofocus>Ở lại câu này</button>
+      <button type="button" class="cc-continue" onclick="confirmCriticalNavigation()">Chuyển câu</button>
+    </div>
+  </dialog>
+
   <!-- CUSTOM CONFIRM SUBMIT MODAL -->
   <div class="custom-confirm-overlay" id="customConfirmSubmit">
     <div class="custom-confirm-box">
       <div class="cc-icon">📝</div>
       <h3 id="ccTitle">Xác nhận nộp bài</h3>
+      <div class="cc-unanswered-list" id="ccCriticalUnansweredInfo" hidden></div>
       <div class="cc-unanswered-list" id="ccUnansweredInfo" style="display:none;"></div>
       <p id="ccMessage">Bạn có chắc muốn nộp bài không?</p>
       <div class="cc-btns">
@@ -1444,17 +1809,6 @@ function normalizeExamAnswer(value, answerCount) {
   function esc(s) {
     return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   }
-  function shuffle(arr) {
-    for (let i = arr.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [arr[i], arr[j]] = [arr[j], arr[i]];
-    }
-    return arr;
-  }
-  function pickRandom(arr, n) {
-    return shuffle([...arr]).slice(0, Math.min(n, arr.length));
-  }
-
   // ================================================================
   // FIREBASE INIT
   // ================================================================
@@ -1482,11 +1836,6 @@ function normalizeExamAnswer(value, answerCount) {
       removeAll() { _map.forEach(fn => { try { fn(); } catch(_) {} }); _map.clear(); }
     };
   })();
-
-  // ================================================================
-  // QUESTION CACHE
-  // ================================================================
-  const _qCache = new Map();
 
   // ================================================================
   // AUTH INFO
@@ -1610,6 +1959,7 @@ function normalizeExamAnswer(value, answerCount) {
   // SELECTION PAGE
   // ================================================================
   let allSets = [], selectedSet = null;
+  let fixedPaperChoiceRequest = 0;
 
   function switchCat(cat) {
     document.querySelectorAll(".cat-tab").forEach(t => t.classList.toggle("active", t.dataset.cat===cat));
@@ -1621,64 +1971,107 @@ function normalizeExamAnswer(value, answerCount) {
     const totalQ = s.totalQuestions || s.questionCount || 0;
     const duration = s.examTime || s.duration || s.timeLimit || "—";
     const pass = s.passScore || s.minCorrect || "—";
-    const liet = s.lietCount || s.criticalCount || s.numLiet || 0;
+    const liet = getExamCriticalCount(s);
+    const metadata = s.fixedPapersEnabled === true
+      ? `<span class="meta-item">${ExamPapers.count(s)} đề cố định</span>`
+      : `<span class="meta-item">${esc(totalQ)} câu</span>
+          <span class="meta-item">${esc(duration)} phút</span>
+          <span class="meta-item pass">Đạt: ${esc(pass)}</span>
+          ${liet ? `<span class="meta-item liet">Liệt: ${esc(liet)}</span>` : ''}`;
     return `
       <div class="set-card ${type}" onclick="openSet('${esc(s.id)}')">
         <span class="badge ${type==='oto'?'badge-oto':'badge-moto'}">${type==='oto'?'Ô tô':'Mô tô'}</span>
         <h3>${esc(s.name||s.title||'Đề thi')}</h3>
         <p>${esc(s.description||'Đề thi lý thuyết giao thông đường bộ')}</p>
         <div class="set-meta">
-          <span class="meta-item">${esc(totalQ)} câu</span>
-          <span class="meta-item">${esc(duration)} phút</span>
-          <span class="meta-item pass">Đạt: ${esc(pass)}</span>
-          ${liet?`<span class="meta-item liet">Liệt: ${esc(liet)}</span>`:''}
+          ${metadata}
         </div>
       </div>`;
   }
 
-  function openSet(id) {
-    selectedSet = allSets.find(s => s.id===id);
-    if (!selectedSet) return;
+  function renderExamDetails(config) {
     const safe = (elId, v) => { const el=document.getElementById(elId); if(el) el.textContent=v; };
-    safe("mTitle", selectedSet.name||selectedSet.title||"Đề thi");
-    safe("mDesc",  selectedSet.description||"Đề thi lý thuyết giao thông đường bộ");
-    safe("mQuestions", selectedSet.totalQuestions||selectedSet.questionCount||0);
-    safe("mTime",  (selectedSet.examTime||selectedSet.duration||selectedSet.timeLimit||0)+"'");
-    const passCount = selectedSet.passScore || selectedSet.minCorrect || "—";
-    const passPoints = selectedSet.grading?.enabled ? selectedSet.grading.passPoints : null;
+    const minutes = config.examTime || config.duration || config.timeLimit;
+    safe("mQuestions", config.totalQuestions || config.questionCount || '—');
+    safe("mTime", config.durationSeconds ? formatExamDuration(config.durationSeconds) : (minutes ? minutes + "'" : '—'));
+    const passCount = config.passScore || config.minCorrect || "—";
+    const passPoints = config.grading?.enabled ? config.grading.passPoints : null;
     safe("mPass", Number.isFinite(passPoints) ? `${passCount} câu · ${formatExamPoints(passPoints)} điểm` : passCount);
+    const liet = getExamCriticalCount(config);
     const groupsEl = document.getElementById("mGroups");
     if (groupsEl) {
       groupsEl.innerHTML = "";
-      const groups = selectedSet.groupDetails || [];
+      const groups = config.groupDetails || [];
       groups.forEach((g, i) => {
         const chip = document.createElement("span");
         chip.className = "mg-chip";
-        chip.textContent = (g.name || `Nhóm ${i+1}`) + (g.count ? ` (${g.count} câu)` : "");
+        const count = g.count ?? g.questionCount ?? 0;
+        chip.textContent = (g.name || `Nhóm ${i+1}`) + (count ? ` (${count} câu)` : "");
         groupsEl.appendChild(chip);
       });
-      if (selectedSet.hasLiet) {
+      if (liet > 0) {
         const c = document.createElement("span");
         c.className = "mg-chip liet-chip";
-        c.textContent = `⚠ ${selectedSet.lietCount||1} câu liệt`;
+        c.textContent = `⚠ ${liet} câu điểm liệt`;
         groupsEl.appendChild(c);
       }
     }
     const lietRule = document.getElementById("mRuleLiet");
-    const liet = selectedSet.lietCount||selectedSet.criticalCount||selectedSet.numLiet||0;
     if (lietRule) {
-      if (liet > 0 || selectedSet.hasLiet) {
+      if (liet > 0) {
         lietRule.style.display = "list-item";
-        const required = selectedSet.passRequireLiet !== false ? ' Cần trả lời đúng câu liệt để đạt.' : '';
-        lietRule.textContent = `Có ${liet || 1} câu điểm liệt.${required}`;
+        const required = config.passRequireLiet !== false ? ' Cần trả lời đúng câu liệt để đạt.' : '';
+        lietRule.textContent = `Có ${liet} câu điểm liệt.${required}`;
       } else { lietRule.style.display = "none"; }
     }
-    const btn = document.getElementById("mStartBtn");
-    if (btn) { btn.disabled = false; btn.textContent = "▶ Bắt đầu làm bài"; }
-    document.getElementById("examModal").classList.add("show");
   }
 
-  function closeModal() { document.getElementById("examModal").classList.remove("show"); }
+  function openSet(id) {
+    selectedSet = allSets.find(s => s.id === id);
+    if (!selectedSet) return;
+    fixedPaperChoiceRequest++;
+    document.getElementById('mTitle').textContent = selectedSet.name || selectedSet.title || 'Đề thi';
+    document.getElementById('mDesc').textContent = selectedSet.description || 'Đề thi lý thuyết giao thông đường bộ';
+    const fixed = selectedSet.fixedPapersEnabled === true;
+    document.getElementById('mFixedPaperChoice').hidden = !fixed;
+    const button = document.getElementById('mStartBtn');
+    button.disabled = fixed;
+    button.textContent = '▶ Bắt đầu làm bài';
+    renderExamDetails(fixed ? {} : selectedSet);
+    document.getElementById("examModal").classList.add("show");
+    if (fixed) {
+      ExamPapers.fillOptions(document.getElementById('mFixedPaperSelect'), ExamPapers.count(selectedSet));
+      refreshFixedPaperChoice();
+    }
+  }
+
+  async function refreshFixedPaperChoice() {
+    const version = ++fixedPaperChoiceRequest;
+    const number = Number(document.getElementById('mFixedPaperSelect').value);
+    const status = document.getElementById('mFixedPaperStatus');
+    const button = document.getElementById('mStartBtn');
+    button.disabled = true;
+    renderExamDetails({});
+    if (!number) {
+      status.textContent = 'Gói này chưa có đề cố định.';
+      return;
+    }
+    status.textContent = 'Đang tải thông tin đề…';
+    try {
+      const header = await ExamPapers.readHeader(db.collection('questionSets').doc(selectedSet.id), number);
+      if (version !== fixedPaperChoiceRequest) return;
+      renderExamDetails(header);
+      status.textContent = '';
+      button.disabled = false;
+    } catch (error) {
+      if (version === fixedPaperChoiceRequest) status.textContent = 'Không tải được đề cố định. ' + error.message;
+    }
+  }
+
+  function closeModal() {
+    fixedPaperChoiceRequest++;
+    document.getElementById("examModal").classList.remove("show");
+  }
 
   async function loadSets() {
     const lb = document.getElementById("loadingBox");
@@ -1733,177 +2126,36 @@ function normalizeExamAnswer(value, answerCount) {
   let examClock = null;
   let examGrading = null;
   let examPreparing = false;
+  const criticalNavigationDialog = document.getElementById('criticalNavigationDialog');
 
-  // ================================================================
-  // LOAD QUESTIONS — ĐÃ SỬA: thêm fallback nhiều field name
-  // ================================================================
-  async function loadQuestionsForSet(set, layout) {
-    const setCode = set.code || set.id;
-
-    // Kiểm tra cache RAM trước
-    let snap;
-    if (!layout && _qCache.has(setCode)) {
-      const cachedDocs = _qCache.get(setCode);
-      if (cachedDocs && cachedDocs.length > 0) {
-        snap = { docs: cachedDocs, empty: false };
+  async function prepareExamAttempt(set, defaultMinutes, fixedPaperNumber = 0) {
+    if (fixedPaperNumber || set.fixedPapersEnabled === true) {
+      const number = fixedPaperNumber || 1;
+      if (!Number.isSafeInteger(number) || number < 1 || number > ExamPapers.count(set)) {
+        throw new Error('Bộ đề chưa có đề cố định đã chọn.');
       }
-    }
-
-    if (!snap) {
-      // Helper: thử một cặp (fieldName, fieldValue) với nhiều cách get
-      const _tryQuery = async (fieldName, fieldValue) => {
-        if (layout) {
-          try {
-            const result = await db.collection("questions").where(fieldName, "==", fieldValue).get({ source: 'server' });
-            return result.empty ? null : result;
-          } catch (_) { return null; }
-        }
-        // 1. Cache local + orderBy
-        try {
-          const s = await db.collection("questions")
-            .where(fieldName, "==", fieldValue)
-            .orderBy("order", "asc")
-            .get({ source: 'cache' });
-          if (!s.empty) return s;
-        } catch(_) {}
-        // 2. Server + orderBy
-        try {
-          const s = await db.collection("questions")
-            .where(fieldName, "==", fieldValue)
-            .orderBy("order", "asc")
-            .get();
-          if (!s.empty) return s;
-        } catch(_) {}
-        // 3. Server không orderBy (chưa có composite index)
-        try {
-          const s = await db.collection("questions")
-            .where(fieldName, "==", fieldValue)
-            .get();
-          if (!s.empty) return s;
-        } catch(_) {}
-        return null;
+      const paper = await ExamPapers.readPaper(db.collection('questionSets').doc(set.id), number);
+      return {
+        set: {
+          ...set,
+          name: (set.name || set.title || 'Đề thi') + ' · ' + ExamPapers.label(number),
+          totalQuestions: paper.totalQuestions,
+          passScore: paper.passScore,
+          passRequireLiet: paper.passRequireLiet !== false
+        },
+        durationSeconds: paper.durationSeconds,
+        grading: validateExamGrading(paper.grading, paper.totalQuestions, paper.durationSeconds),
+        loadedQuestions: paper.questions
       };
-
-      // Danh sách tất cả tổ hợp (fieldName, value) thử theo thứ tự ưu tiên
-      const attempts = [
-        // setCode field — giá trị ưu tiên: set.code trước, set.id sau
-        ["setCode", set.code],
-        ["setCode", set.id],
-        // setId field — tên field thay thế phổ biến
-        ["setId",   set.id],
-        ["setId",   set.code],
-        // questionSetId
-        ["questionSetId", set.id],
-        ["questionSetId", set.code],
-        // examSetCode / examSetId
-        ["examSetCode", set.code],
-        ["examSetCode", set.id],
-        ["examSetId",   set.id],
-        ["examSetId",   set.code],
-      ].filter(([, v]) => v); // loại bỏ nếu value là undefined/null/""
-
-      // Loại bỏ duplicate (cùng fieldName + value)
-      const seen = new Set();
-      const uniqueAttempts = attempts.filter(([f, v]) => {
-        const key = `${f}:${v}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-
-      for (const [fieldName, fieldValue] of uniqueAttempts) {
-        const result = await _tryQuery(fieldName, fieldValue);
-        if (result && !result.empty) {
-          snap = result;
-          console.log(`✅ Tìm thấy câu hỏi qua field="${fieldName}" value="${fieldValue}"`);
-          break;
-        }
-      }
-
-      // Fallback cuối: subcollection questionSets/{id}/questions
-      if ((!snap || snap.empty) && set.id) {
-        try {
-          const subSnap = await db.collection('questionSets')
-            .doc(set.id)
-            .collection('questions')
-            .get(layout ? { source: 'server' } : {});
-          if (!subSnap.empty) {
-            snap = subSnap;
-            console.log(`✅ Tìm thấy câu hỏi qua subcollection questionSets/${set.id}/questions`);
-          }
-        } catch(_) {}
-      }
-
-      // Lưu vào cache nếu có kết quả
-      if (!layout && snap && !snap.empty) {
-        _qCache.set(setCode, snap.docs);
-      }
-    } // end if (!snap)
-
-    if (!snap || snap.empty) {
-      // Thông báo lỗi chi tiết để dễ debug
-      const triedValues = [...new Set([set.code, set.id].filter(Boolean))].join('" / "');
-      throw new Error(
-        `Không tìm thấy câu hỏi cho đề "${set.name || set.title || setCode}". ` +
-        `Đã thử các field setCode/setId/questionSetId/examSetCode/examSetId ` +
-        `với giá trị "${triedValues}" nhưng không có kết quả. ` +
-        `Vui lòng kiểm tra Firestore: collection "questions" → tên field lưu mã bộ đề là gì?`
-      );
     }
-
-    const allQ = snap.docs.map(doc => ({ docId: doc.id, ...doc.data() }));
-    if (layout) allQ.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
-
-    const isCritical = question => question.isLiet === true || Number(question.groupIndex) === -1;
-    const lietQ = allQ.filter(isCritical);
-    const normalQ = allQ.filter(question => !isCritical(question));
-    const groups = Array.isArray(set.groupDetails) ? set.groupDetails : [];
-    let selected = [];
-
-    if (groups.length) {
-      groups.forEach((group, index) => {
-        const count = layout ? layout.groupCounts[index] : (group.count || group.questionCount || 0);
-        if (!count) return;
-        const bucket = normalQ.filter(question => Number(question.groupIndex) === index);
-        if (layout && bucket.length < count) {
-          throw new Error(`Nhóm "${group.name || index + 1}" cần ${count} câu nhưng chỉ có ${bucket.length}.`);
-        }
-        selected = selected.concat(pickRandom(bucket, count));
-      });
-    } else {
-      const normalCount = layout ? layout.normalCount : (set.totalQuestions || set.questionCount || normalQ.length);
-      selected = pickRandom(normalQ, normalCount);
-    }
-
-    const lietCount = layout ? layout.criticalCount : (set.lietCount || lietQ.length);
-    const pickedLiet = lietQ.slice(0, lietCount);
-    if (layout && (selected.length !== layout.normalCount || pickedLiet.length !== lietCount)) {
-      throw new Error(`Đề cần ${layout.normalCount} câu thường và ${lietCount} câu liệt. Hãy bổ sung câu hỏi trước khi thi.`);
-    }
-
-    const positions = layout ? layout.positions : (Array.isArray(set.lietPositions) ? set.lietPositions : []);
-    const inserts = pickedLiet.map((question, index) => ({
-      question: { ...question, isLietQuestion: true },
-      position: positions.length ? (positions[index] || 1) - 1 : Infinity
-    }));
-    if (layout && positions.length) inserts.sort((a, b) => a.position - b.position);
-    for (const { question, position } of inserts) {
-      selected.splice(Math.min(position, selected.length), 0, question);
-    }
-
-    if (!selected.length) throw new Error("Không tạo được đề thi. Kiểm tra cấu hình nhóm và số câu.");
-    return selected.map((question, index) => {
-      const correctAnswer = normalizeExamAnswer(question.correctAnswer, Array.isArray(question.answers) ? question.answers.length : 0);
-      if (layout && correctAnswer === null) throw new Error(`Câu ${index + 1} của đề vừa tạo chưa có đáp án hợp lệ.`);
-      return { ...question, correctAnswer };
-    });
-  }
-
-  async function prepareExamAttempt(set, defaultMinutes) {
     const durationSeconds = getExamDurationSeconds(set, defaultMinutes);
-    const layout = set.grading?.enabled === true ? getGradedExamLayout(set) : null;
-    const grading = layout ? validateExamGrading(set.grading, layout.total, durationSeconds) : null;
-    const loadedQuestions = await loadQuestionsForSet(set, layout);
+    const bank = await ExamPapers.loadQuestionsForSet(db, set);
+    const counts = getExamGroupCounts(set);
+    const impliedTotal = counts.length ? counts.reduce((sum, count) => sum + count, 0) + getExamCriticalCount(set) : bank.length;
+    const legacyTotal = set.lietSeparateCount == null && set.grading?.enabled !== true ? impliedTotal : 0;
+    const layout = getExamQuestionLayout(set, legacyTotal);
+    const grading = validateExamGrading(set.grading, layout.total, durationSeconds);
+    const loadedQuestions = ExamPapers.buildExamQuestions(set, layout, bank);
     const passCount = Number(set.passScore || set.minCorrect || Math.ceil(loadedQuestions.length * 0.8));
     if (grading && (!Number.isInteger(passCount) || passCount < 1 || passCount > loadedQuestions.length)) {
       throw new Error('Số câu đúng tối thiểu của bộ đề chưa hợp lệ.');
@@ -1932,9 +2184,11 @@ function normalizeExamAnswer(value, answerCount) {
   }
 
   async function beginExam() {
-    if (!selectedSet || examPreparing || examStartTime) return;
+    if (!selectedSet || examPreparing || examStartTime || document.getElementById('mStartBtn').disabled) return;
     examPreparing = true;
     const setId = selectedSet.id;
+    const expectedFixedMode = selectedSet.fixedPapersEnabled === true;
+    const requestedPaper = expectedFixedMode ? Number(document.getElementById('mFixedPaperSelect').value) : 0;
     const overlay = document.getElementById("startOverlay");
     if (overlay) overlay.classList.add("show");
     const msg = document.getElementById("startMsg");
@@ -1947,15 +2201,20 @@ function normalizeExamAnswer(value, answerCount) {
       if (latestSet.status !== 'active' || Boolean(latestSet.isGuestDemo) !== IS_GUEST) {
         throw new Error('Bộ đề hiện chưa mở cho lượt thi này.');
       }
-      const prepared = await prepareExamAttempt(latestSet, 19);
+      if ((latestSet.fixedPapersEnabled === true) !== expectedFixedMode) {
+        closeModal();
+        await loadSets();
+        throw new Error('Hình thức làm bài vừa thay đổi. Vui lòng mở lại bộ đề.');
+      }
+      const prepared = await prepareExamAttempt(latestSet, 19, requestedPaper);
       startExamAttempt(prepared);
       if (IS_STUDENT) startExamPresence();
       closeModal();
       document.getElementById("pgSelect").classList.remove("active");
       document.getElementById("pgExam").classList.add("active");
-      document.getElementById("examSetName").textContent = latestSet.name || latestSet.title || "Đề thi";
+      document.getElementById("examSetName").textContent = prepared.set.name || prepared.set.title || "Đề thi";
       const header = document.getElementById("headerVi");
-      if (header) header.textContent = "ĐANG THI – " + (latestSet.name || "").toUpperCase();
+      if (header) header.textContent = "ĐANG THI – " + (prepared.set.name || "").toUpperCase();
       const note = document.getElementById("headerEn");
       if (note) note.textContent = "Không thoát trình duyệt khi đang làm bài";
       const buttons = document.getElementById("headerBtns");
@@ -1978,10 +2237,10 @@ function normalizeExamAnswer(value, answerCount) {
     if (!area || !q) return;
     const answers = q.answers || [];
     const labels  = ["A","B","C","D","E"];
-    const isLiet  = q.isLietQuestion || q.isLiet === true || q.groupIndex === -1;
+    const isLiet  = isLietQuestion(q);
     let html = `
       <div class="q-progress">Câu ${idx+1} / ${questions.length}</div>
-      <div class="q-number">Câu ${idx+1}
+      <div class="q-number" tabindex="-1">Câu ${idx+1}
         ${isLiet ? '<span class="liet-badge">⚠ Câu liệt</span>' : ''}
       </div>
       <div class="q-text">${esc(q.content||q.question||"")}</div>`;
@@ -2028,10 +2287,28 @@ function normalizeExamAnswer(value, answerCount) {
     if (IS_STUDENT) updatePresenceState();
   }
 
-  function goTo(idx) {
-    if (idx < 0 || idx >= questions.length) return;
+  function goTo(idx, confirmed = false) {
+    if (!questions[idx] || idx === currentIdx || criticalNavigationDialog.open || !canEditExam()) return;
+    if (!confirmed && isLietQuestion(questions[currentIdx])) {
+      const unanswered = userAnswers[currentIdx] === null;
+      const reminder = unanswered ? 'Bạn chưa chọn đáp án.' : 'Hãy kiểm tra lại đáp án đã chọn.';
+      document.getElementById('criticalNavigationMessage').textContent =
+        `Câu ${currentIdx + 1} là câu điểm liệt. ${reminder} Bạn có muốn chuyển sang câu ${idx + 1}?`;
+      criticalNavigationDialog.dataset.destination = String(idx);
+      criticalNavigationDialog.dataset.unanswered = String(unanswered);
+      criticalNavigationDialog.showModal();
+      return;
+    }
     renderQuestion(idx);
     if (IS_STUDENT) updatePresenceState();
+  }
+
+  function confirmCriticalNavigation() {
+    if (!criticalNavigationDialog.open) return;
+    const destination = Number(criticalNavigationDialog.dataset.destination);
+    criticalNavigationDialog.close();
+    goTo(destination, true);
+    if (currentIdx === destination && !examSubmitted) document.querySelector('#examQuestionArea .q-number')?.focus();
   }
 
   // ── Question map ────────────────────────────────────────────────
@@ -2039,7 +2316,7 @@ function normalizeExamAnswer(value, answerCount) {
     const el = document.getElementById("qmap");
     if (!el) return;
     el.innerHTML = questions.map((q, i) => {
-      const isLiet = q.isLietQuestion || q.isLiet === true || q.groupIndex === -1;
+      const isLiet = isLietQuestion(q);
       return `<button class="qmap-btn ${isLiet?'liet-btn':''}" id="qb${i}" onclick="goTo(${i})">${i+1}</button>`;
     }).join("");
   }
@@ -2048,7 +2325,7 @@ function normalizeExamAnswer(value, answerCount) {
     questions.forEach((q, i) => {
       const btn = document.getElementById("qb"+i);
       if (!btn) return;
-      const isLiet = q.isLietQuestion || q.isLiet === true || q.groupIndex === -1;
+      const isLiet = isLietQuestion(q);
       const answered = userAnswers[i] !== null;
       const isCurrent = i === currentIdx;
       let cls = "qmap-btn";
@@ -2120,18 +2397,30 @@ function normalizeExamAnswer(value, answerCount) {
   // ── Submit ──────────────────────────────────────────────────────
   function confirmSubmit() {
     if (!canEditExam()) return;
-    const unanswered = userAnswers.reduce((acc, a, i) => { if(a===null) acc.push(i+1); return acc; }, []);
+    const unanswered = [];
+    const unansweredCritical = [];
+    userAnswers.forEach((answer, i) => {
+      if (answer === null) {
+        (isLietQuestion(questions[i]) ? unansweredCritical : unanswered).push(i + 1);
+      }
+    });
     const modal = document.getElementById('customConfirmSubmit');
     const uInfo = document.getElementById('ccUnansweredInfo');
+    const criticalInfo = document.getElementById('ccCriticalUnansweredInfo');
     const msg = document.getElementById('ccMessage');
-    if (unanswered.length > 0) {
-      uInfo.style.display = 'block';
-      uInfo.textContent = `⚠️ Còn ${unanswered.length} câu chưa trả lời: Câu ${unanswered.slice(0,8).join(', ')}${unanswered.length>8?'...':''}`;
-      msg.textContent = 'Xác nhận nộp bài? Các câu chưa trả lời sẽ bị tính là sai.';
-    } else {
-      uInfo.style.display = 'none';
-      msg.textContent = 'Bạn đã trả lời tất cả câu hỏi. Xác nhận nộp bài?';
+    criticalInfo.hidden = unansweredCritical.length === 0;
+    if (unansweredCritical.length > 0) {
+      const listed = unansweredCritical.slice(0, 8).join(', ') + (unansweredCritical.length > 8 ? '…' : '');
+      const consequence = selectedSet.passRequireLiet !== false ? ' Nếu nộp bài khi câu điểm liệt còn bỏ trống, kết quả sẽ không đạt.' : '';
+      criticalInfo.textContent = `⚠ Còn ${unansweredCritical.length} câu điểm liệt chưa trả lời (câu ${listed}).${consequence}`;
     }
+    uInfo.style.display = unanswered.length > 0 ? 'block' : 'none';
+    if (unanswered.length > 0) {
+      uInfo.textContent = `Còn ${unanswered.length} câu thường chưa trả lời (câu ${unanswered.slice(0, 8).join(', ')}${unanswered.length > 8 ? '…' : ''}).`;
+    }
+    msg.textContent = unanswered.length + unansweredCritical.length > 0
+      ? 'Các câu bỏ trống sẽ bị tính là sai. Bạn muốn nộp bài?'
+      : 'Bạn đã trả lời tất cả câu hỏi. Xác nhận nộp bài?';
     modal.classList.add('show');
   }
 
@@ -2144,6 +2433,7 @@ function normalizeExamAnswer(value, answerCount) {
     UnsubManager.remove('activeRoom');
 
     if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+    criticalNavigationDialog.close();
     document.getElementById('customConfirmSubmit').classList.remove('show');
 
     let correct=0, wrong=0, skip=0, lietFailed=false;
@@ -2153,7 +2443,7 @@ function normalizeExamAnswer(value, answerCount) {
 
     questions.forEach((q, i) => {
       const chosen = userAnswers[i];
-      const isLiet = q.isLietQuestion || q.isLiet === true || q.groupIndex === -1;
+      const isLiet = isLietQuestion(q);
       if (chosen === null) { skip++; if(isLiet) lietFailed=true; }
       else if (chosen === q.correctAnswer) { correct++; }
       else { wrong++; if(isLiet) lietFailed=true; }
@@ -2209,7 +2499,7 @@ function normalizeExamAnswer(value, answerCount) {
             answers: Array.isArray(q.answers) ? q.answers : [],
             correctAnswer: q.correctAnswer ?? null,
             userAnswer: userAnswers[i] ?? null,
-            isLiet: q.isLietQuestion || q.isLiet === true || q.groupIndex === -1,
+            isLiet: isLietQuestion(q),
             imageUrl: q.imageUrl || "",
             groupIndex: q.groupIndex ?? null,
             order: q.order ?? null
@@ -2305,7 +2595,7 @@ function normalizeExamAnswer(value, answerCount) {
       bd.innerHTML = questions.map((q, i) => {
         const chosen = userAnswers[i];
         const correct2 = q.correctAnswer;
-        const isLiet = q.isLietQuestion || q.isLiet === true || q.groupIndex === -1;
+        const isLiet = isLietQuestion(q);
         const isSkip = chosen === null;
         const isRight = !isSkip && chosen === correct2;
         const cls = isLiet?"q-liet ":"";
@@ -2424,6 +2714,7 @@ function normalizeExamAnswer(value, answerCount) {
   function updatePresenceState() { _testPresence?.publish(); }
 
   function showAdminWarning(message) {
+    criticalNavigationDialog.close();
     let modal = document.getElementById('adminWarningModal');
     if (!modal) {
       modal = document.createElement('div');
@@ -2710,9 +3001,12 @@ function normalizeExamAnswer(value, answerCount) {
       }
       if (!setSnap?.exists) throw new Error('Không tìm thấy đề thi của phòng.');
       const set = { ...setSnap.data(), id: setSnap.id };
-      const prepared = await prepareExamAttempt(set, 45);
+      const fixedPaperNumber = Number(room.fixedPaperNumber ?? 0);
+      if (!Number.isSafeInteger(fixedPaperNumber) || fixedPaperNumber < 0) throw new Error('Mã đề cố định của phòng chưa hợp lệ.');
+      const prepared = await prepareExamAttempt(set, 45, fixedPaperNumber);
       if (_waitRoomFailed) return;
-      if (getRoomEntryStatus(_waitRoomData) !== 'open' || _waitRoomData.setCode !== setCode) return;
+      if (getRoomEntryStatus(_waitRoomData) !== 'open' || _waitRoomData.setCode !== setCode ||
+          (_waitRoomData.fixedPaperNumber ?? 0) !== (room.fixedPaperNumber ?? 0)) return;
 
       startExamAttempt(prepared, roomTimestampMillis(_waitRoomData.endAt));
 
@@ -2721,7 +3015,7 @@ function normalizeExamAnswer(value, answerCount) {
       UnsubManager.remove('waitRoom');
       document.getElementById('pgWaitRoom').classList.remove('active');
       document.getElementById('pgExam').classList.add('active');
-      document.getElementById('examSetName').textContent = set.name || set.title || 'Đề thi';
+      document.getElementById('examSetName').textContent = prepared.set.name || prepared.set.title || 'Đề thi';
       renderQuestion(0);
       buildQmap();
       updateQmap();
