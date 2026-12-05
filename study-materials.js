@@ -3,6 +3,8 @@
 
   const categories = { moto: 'Mô tô', oto: 'Ô tô' };
   const maxBytes = 100 * 1024 * 1024;
+  const uploadRetryMs = 10 * 60 * 1000;
+  const downloadLinkRetryMs = 45 * 1000;
   const contentTypes = new Map([
     ['pdf', 'application/pdf'],
     ['doc', 'application/msword'],
@@ -152,18 +154,25 @@
   }
 
   function adminError(error) {
+    const code = error?.code;
     const messages = {
-      'permission-denied': 'Chưa có quyền quản lý tài liệu. Kiểm tra Firestore Rules và UID admin.',
+      'permission-denied': 'Kiểm tra Firestore → Rules của danh mục studyMaterials và tài khoản admin đang đăng nhập.',
       'storage/unauthenticated': 'Phiên admin đã hết. Vui lòng đăng nhập lại.',
-      'storage/unauthorized': 'Chưa có quyền thao tác với tệp. Kiểm tra Storage Rules và UID admin.',
-      'storage/no-default-bucket': 'Chưa cấu hình kho Firebase Storage.',
-      'storage/bucket-not-found': 'Chưa tìm thấy kho Firebase Storage. Kiểm tra tên bucket hoặc dùng liên kết HTTPS.',
-      'storage/quota-exceeded': 'Kho đã đạt giới hạn sử dụng. Bạn có thể lưu đường dẫn HTTPS.',
-      'storage/retry-limit-exceeded': 'Kết nối tới kho tệp bị gián đoạn. Hãy thử lại.',
-      'storage/unknown': 'Không truy cập được kho tệp. Hãy kiểm tra Firebase Storage hoặc dùng liên kết HTTPS.',
-      'unavailable': 'Không kết nối được Firebase. Hãy thử lại khi có mạng.'
+      'storage/unauthorized': 'Kiểm tra Firebase → Storage → Rules trên đúng bucket và đăng nhập lại bằng tài khoản admin.',
+      'storage/no-default-bucket': 'Thiếu storageBucket trong cấu hình Firebase của admin.html.',
+      'storage/bucket-not-found': 'Đối chiếu storageBucket trong admin.html với tên kho tại Firebase → Storage → Files.',
+      'storage/project-not-found': 'Kiểm tra dự án Firebase đã cấu hình trong admin.html.',
+      'storage/quota-exceeded': 'Kiểm tra gói Blaze và hạn mức sử dụng Firebase Storage. Bạn có thể chọn Dùng liên kết HTTPS.',
+      'storage/retry-limit-exceeded': navigator.onLine === false
+        ? 'Thiết bị đang ngoại tuyến. Kết nối mạng rồi thử lại.'
+        : 'Firebase Storage phản hồi quá thời gian. Nếu lỗi lặp lại, kiểm tra bucket và gói Blaze trong Firebase Console hoặc chọn Dùng liên kết HTTPS.',
+      'storage/invalid-checksum': 'Tệp nhận được không khớp với bản trên máy. Hãy thử tải lại tệp.',
+      'storage/unknown': 'Kiểm tra trạng thái của bucket trong Firebase Console hoặc chọn Dùng liên kết HTTPS.',
+      'unavailable': 'Không kết nối được với Firestore. Hãy thử lại khi có mạng.'
     };
-    return messages[error.code] || error.message || 'Vui lòng thử lại.';
+    if (Object.hasOwn(messages, code)) return `${messages[code]} (${code})`;
+    if (typeof code === 'string') return `Firebase không hoàn tất thao tác. (${code})`;
+    return error?.message || 'Vui lòng thử lại.';
   }
 
   function createAdminStore(db, storage, timestamp) {
@@ -212,8 +221,9 @@
       return cleaned.size === paths.length;
     }
 
-    async function save(id, current, metadata, file, url, onProgress) {
+    async function save(id, current, metadata, file, url, onStatus) {
       const ref = collection.doc(id);
+      let step = '';
       let newPath = '';
       let commitStarted = false;
       let source = { fileUrl: url, fileName: '', fileSize: 0, storagePath: '' };
@@ -221,11 +231,31 @@
       try {
         if (file) {
           const details = uploadDetails(file);
+          step = 'upload';
+          const client = storage();
+          client.setMaxUploadRetryTime(uploadRetryMs);
+          client.setMaxOperationRetryTime(downloadLinkRetryMs);
           newPath = `study-materials/${ref.id}/${collection.doc().id}.${details.extension}`;
-          const task = storage().ref(newPath).put(file, details.metadata);
-          task.on('state_changed', snapshot => onProgress(Math.floor(snapshot.bytesTransferred * 100 / snapshot.totalBytes)));
-          const snapshot = await task;
-          const fileUrl = httpsLink(await snapshot.ref.getDownloadURL());
+          const fileRef = client.ref(newPath);
+          onStatus('Đang tải tệp lên… 0%');
+          const task = fileRef.put(file, details.metadata);
+          let allBytesSent = false;
+          task.on('state_changed', snapshot => {
+            allBytesSent = snapshot.bytesTransferred === file.size;
+            const percent = Math.floor(snapshot.bytesTransferred * 100 / file.size);
+            onStatus(`Đang tải tệp lên… ${percent}%`);
+          });
+          let uploadedRef;
+          try {
+            uploadedRef = (await task).ref;
+          } catch (error) {
+            if (error.code !== 'storage/retry-limit-exceeded' || !allBytesSent) throw error;
+            // Kiểm tra liên kết của đúng tệp nếu đã gửi hết dữ liệu nhưng mất phản hồi.
+            uploadedRef = fileRef;
+          }
+          step = 'link';
+          onStatus('Đang lấy liên kết tải xuống…');
+          const fileUrl = httpsLink(await uploadedRef.getDownloadURL());
           if (!fileUrl) throw new Error('Chưa lấy được liên kết tải tệp.');
           source = { fileUrl, fileName: details.fileName, fileSize: file.size, storagePath: newPath };
         } else if (!url && current?.storagePath) {
@@ -233,7 +263,8 @@
           source = { fileUrl, fileName, fileSize, storagePath };
         }
         if (!httpsLink(source.fileUrl)) throw new Error('Hãy chọn tệp hoặc nhập liên kết tải HTTPS.');
-        onProgress(null);
+        step = 'catalog';
+        onStatus('Đang lưu vào danh mục…');
         commitStarted = true;
         saved = await write(ref, current, latest => {
           if (latest?.deleting) throw new Error('Tài liệu đang chờ xóa.');
@@ -257,7 +288,15 @@
             // Giữ tệp nếu chưa biết chắc Firestore có đang sử dụng tệp hay không.
           }
         }
-        if (!saved) throw error;
+        if (!saved) {
+          const steps = {
+            upload: 'Lỗi ở bước tải tệp lên Firebase Storage.',
+            link: 'Lỗi ở bước lấy liên kết tải xuống từ Firebase Storage.',
+            catalog: 'Lỗi ở bước lưu danh mục trong Firestore.'
+          };
+          if (!step) throw error;
+          throw new Error(`${steps[step]} ${adminError(error)}`, { cause: error });
+        }
       }
       try {
         return await cleanOldFiles(saved);
@@ -454,8 +493,8 @@
       setBusy(true);
       feedback.textContent = 'Đang lưu…';
       try {
-        const complete = await store.save(editorId, editing, metadata, selectedFile, url, progress => {
-          feedback.textContent = progress === null ? 'Đang lưu vào danh mục…' : `Đang tải tệp lên… ${progress}%`;
+        const complete = await store.save(editorId, editing, metadata, selectedFile, url, message => {
+          feedback.textContent = message;
         });
         notify(complete ? 'Đã lưu tài liệu.' : 'Đã lưu tài liệu. Bấm Dọn tệp cũ để thử xóa tệp trước đó.',
           complete ? 'success' : 'warning');
