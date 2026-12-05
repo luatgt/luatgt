@@ -367,27 +367,60 @@ function getExamDurationSeconds(set, defaultMinutes = 19) {
   return Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes * 60) : defaultMinutes * 60;
 }
 
-function getGradedExamLayout(set) {
-  const total = Number(set.totalQuestions || set.questionCount || 0);
-  const criticalCount = Number(set.lietCount ?? set.lietQuestion ?? set.criticalCount ?? set.numLiet ?? 0);
-  const groupDetails = Array.isArray(set.groupDetails) ? set.groupDetails : [];
-  const groupCounts = groupDetails.map(group => Number(group.count ?? group.questionCount ?? 0));
-  const positions = Array.isArray(set.lietPositions) ? set.lietPositions.map(Number) : [];
+function getExamCriticalCount(set) {
+  return Number(set.lietCount ?? set.lietQuestion ?? set.criticalCount ?? set.numLiet ?? (set.hasLiet ? 1 : 0));
+}
 
-  if (!Number.isInteger(total) || total <= 0) throw new Error('Hãy nhập tổng số câu của đề thi.');
-  if (!Number.isInteger(criticalCount) || criticalCount < 0 || criticalCount > total) {
-    throw new Error('Số câu liệt phải từ 0 đến tổng số câu của đề.');
+function getExamGroupCounts(set) {
+  return (Array.isArray(set.groupDetails) ? set.groupDetails : []).map(group => Number(group.count ?? group.questionCount ?? 0));
+}
+
+function getSeparateLietCount(set, total, groupCounts) {
+  if (set.lietSeparateCount != null) return Number(set.lietSeparateCount);
+  const criticalCount = getExamCriticalCount(set);
+  if (!groupCounts.length) return criticalCount;
+  const allocated = groupCounts.reduce((sum, count) => sum + count, 0);
+  return Math.max(0, Math.min(criticalCount, total - allocated));
+}
+
+function getQuestionGroupIndex(question) {
+  if (question.groupIndex == null || question.groupIndex === '') return null;
+  const index = Number(question.groupIndex);
+  return Number.isInteger(index) ? index : null;
+}
+
+function isSeparateLietQuestion(question) {
+  return getQuestionGroupIndex(question) === -1;
+}
+
+function isLietQuestion(question) {
+  return isSeparateLietQuestion(question) || (question.isLiet ?? question.isLietQuestion) === true;
+}
+
+function getExamQuestionLayout(set, defaultTotal = 0) {
+  const total = Number(set.totalQuestions || set.questionCount || defaultTotal);
+  const criticalCount = getExamCriticalCount(set);
+  const groupCounts = getExamGroupCounts(set);
+  const separateCount = getSeparateLietCount(set, total, groupCounts);
+  const positions = criticalCount > 0 && Array.isArray(set.lietPositions) ? set.lietPositions.map(Number) : [];
+
+  if (!Number.isSafeInteger(total) || total <= 0) throw new Error('Hãy nhập tổng số câu của đề thi.');
+  if (!Number.isSafeInteger(criticalCount) || criticalCount < 0 || criticalCount > total) {
+    throw new Error('Số câu điểm liệt phải từ 0 đến tổng số câu của đề.');
   }
-  const normalCount = total - criticalCount;
-  if (groupCounts.some(count => !Number.isInteger(count) || count < 0) ||
-      (groupCounts.length && groupCounts.reduce((sum, count) => sum + count, 0) !== normalCount)) {
-    throw new Error(`Tổng phân bổ các nhóm phải bằng ${normalCount} câu thường sau khi trừ câu liệt.`);
+  if (!Number.isSafeInteger(separateCount) || separateCount < 0 || separateCount > criticalCount) {
+    throw new Error('Số câu lấy từ kho liệt riêng phải từ 0 đến số câu điểm liệt trong đề.');
+  }
+  const groupTotal = total - separateCount;
+  if (groupCounts.some(count => !Number.isSafeInteger(count) || count < 0) ||
+      (groupCounts.length && groupCounts.reduce((sum, count) => sum + count, 0) !== groupTotal)) {
+    throw new Error(`Tổng số câu lấy theo nhóm phải bằng ${groupTotal}. Đề có ${total} câu và dành ${separateCount} câu cho kho liệt riêng.`);
   }
   if (positions.length && (positions.length !== criticalCount || new Set(positions).size !== positions.length ||
-      positions.some(position => !Number.isInteger(position) || position < 1 || position > total))) {
-    throw new Error('Hãy nhập đủ vị trí câu liệt, mỗi vị trí khác nhau và nằm trong đề thi.');
+      positions.some(position => !Number.isSafeInteger(position) || position < 1 || position > total))) {
+    throw new Error('Điền đủ vị trí câu điểm liệt khác nhau trong phạm vi đề, hoặc để trống tất cả để bốc vị trí ngẫu nhiên.');
   }
-  return { total, criticalCount, normalCount, groupCounts, positions };
+  return { total, criticalCount, separateCount, groupCounts, positions };
 }
 
 function validateExamGrading(config, totalQuestions, durationSeconds) {
@@ -446,6 +479,301 @@ function normalizeExamAnswer(value, answerCount) {
   const index = /^[A-E]$/.test(text) ? text.charCodeAt(0) - 64 : /^\d+$/.test(text) ? Number(text) : NaN;
   return Number.isInteger(index) && index >= 1 && index <= answerCount ? index : null;
 }
+</script>
+<script>
+// Bốc câu hỏi và lưu đề cố định. Cùng bản mã được nhúng vào admin.html và test.html.
+const ExamPapers = (() => {
+  function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+  function pickRandom(arr, n) {
+    return shuffle([...arr]).slice(0, Math.min(n, arr.length));
+  }
+
+  // Đọc ngân hàng mới nhất cho lượt thi tổ hợp hoặc đợt tạo đề cố định.
+  async function loadQuestionsForSet(db, set) {
+    const attempts = [
+      ['setCode', set.code], ['setCode', set.id],
+      ['setId', set.id], ['setId', set.code],
+      ['questionSetId', set.id], ['questionSetId', set.code],
+      ['examSetCode', set.code], ['examSetCode', set.id],
+      ['examSetId', set.id], ['examSetId', set.code]
+    ];
+    const tried = new Set();
+    let lastError = null;
+    for (const [field, value] of attempts) {
+      const key = field + ':' + value;
+      if (!value || tried.has(key)) continue;
+      tried.add(key);
+      try {
+        const snap = await db.collection('questions').where(field, '==', value).get({ source: 'server' });
+        if (!snap.empty) return snap.docs.map(doc => ({ ...doc.data(), docId: doc.id }));
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (set.id) {
+      try {
+        const snap = await db.collection('questionSets').doc(set.id).collection('questions').get({ source: 'server' });
+        if (!snap.empty) return snap.docs.map(doc => ({ ...doc.data(), docId: doc.id }));
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (lastError) throw new Error('Không đọc được ngân hàng câu hỏi. Vui lòng kiểm tra kết nối và quyền truy cập.');
+    throw new Error(`Không tìm thấy câu hỏi cho đề “${set.name || set.title || set.code || set.id}”.`);
+  }
+
+  function buildExamQuestions(set, layout, questionBank) {
+    const hasGroups = layout.groupCounts.length > 0;
+    const standalone = [];
+    // Bộ đề cũ không khai báo nhóm dùng chung một ngân hàng theo tổng số câu.
+    const useLegacyPool = !hasGroups && set.lietSeparateCount == null;
+    const counts = hasGroups ? layout.groupCounts : [layout.total - layout.separateCount];
+    const groups = counts.map((count, index) => ({
+      count, name: set.groupDetails?.[index]?.name || (hasGroups ? `Nhóm ${index + 1}` : 'Ngân hàng câu hỏi'),
+      normal: [], critical: [], minCritical: 0, maxCritical: 0
+    }));
+
+    for (const question of questionBank) {
+      const answers = Array.isArray(question.answers) ? question.answers : [];
+      const correctAnswer = normalizeExamAnswer(question.correctAnswer, answers.length);
+      if (answers.length < 2 || correctAnswer === null) continue;
+      const item = { ...question, correctAnswer };
+      const critical = isLietQuestion(item);
+      if (isSeparateLietQuestion(item) || (useLegacyPool && critical)) {
+        standalone.push(item);
+        continue;
+      }
+      const group = groups[hasGroups ? getQuestionGroupIndex(item) : 0];
+      if (group) (critical ? group.critical : group.normal).push(item);
+    }
+
+    if (standalone.length < layout.separateCount) {
+      throw new Error(`Kho liệt riêng cần ${layout.separateCount} câu nhưng chỉ có ${standalone.length} câu có đáp án hợp lệ.`);
+    }
+
+    let required = 0;
+    let capacity = 0;
+    for (const group of groups) {
+      const available = group.normal.length + group.critical.length;
+      if (available < group.count) {
+        throw new Error(`Nhóm “${group.name}” cần ${group.count} câu nhưng chỉ có ${available} câu có đáp án hợp lệ.`);
+      }
+      group.minCritical = Math.max(0, group.count - group.normal.length);
+      group.maxCritical = Math.min(group.count, group.critical.length);
+      group.selectedCritical = group.minCritical;
+      required += group.minCritical;
+      capacity += group.maxCritical;
+    }
+
+    const fromGroups = layout.criticalCount - layout.separateCount;
+    if (fromGroups < required) {
+      const shortage = groups.find(group => group.minCritical > 0);
+      const groupMessage = `Nhóm “${shortage.name}” cần ${shortage.count} câu nhưng chỉ có ${shortage.normal.length} câu thường.`;
+      throw new Error(`${groupMessage} Đề cần ít nhất ${required} câu liệt trong các nhóm, cấu hình đang chọn ${fromGroups}.`);
+    }
+    if (fromGroups > capacity) {
+      throw new Error(`Cần ${fromGroups} câu liệt trong các nhóm, nhưng chỉ lấy được ${capacity} theo cơ cấu hiện tại. Hãy kiểm tra các câu đã đánh dấu và chỉ tiêu nhóm.`);
+    }
+
+    // Chọn nhóm trước, rồi chọn các câu khác nhau trong mỗi nhóm.
+    // Giữ trước số câu liệt tối thiểu ở nhóm thiếu câu thường để cơ cấu luôn khả thi.
+    const eligible = groups.filter(group => group.selectedCritical < group.maxCritical);
+    for (let remaining = fromGroups - required; remaining > 0; remaining--) {
+      const index = Math.floor(Math.random() * eligible.length);
+      const group = eligible[index];
+      group.selectedCritical++;
+      if (group.selectedCritical === group.maxCritical) eligible.splice(index, 1);
+    }
+
+    const selected = [];
+    const criticalQuestions = pickRandom(standalone, layout.separateCount);
+    for (const group of groups) {
+      selected.push(...pickRandom(group.normal, group.count - group.selectedCritical));
+      criticalQuestions.push(...pickRandom(group.critical, group.selectedCritical));
+    }
+    shuffle(criticalQuestions);
+
+    const positions = layout.positions.length ? [...layout.positions].sort((a, b) => a - b)
+      : pickRandom(Array.from({ length: layout.total }, (_, index) => index + 1), layout.criticalCount).sort((a, b) => a - b);
+    positions.forEach((position, i) => {
+      selected.splice(position - 1, 0, { ...criticalQuestions[i], isLietQuestion: true });
+    });
+    return selected;
+  }
+
+  const collectionName = 'fixedPapers';
+  const maxWrites = 500;
+  const maxCreateCount = maxWrites - 2; // một bản ghi đợt tạo và một lần cập nhật bộ đề
+  const maxRequestBytes = 8 * 1024 * 1024;
+  const partLength = 220000; // số ký tự UTF-16, mỗi phần luôn nhỏ hơn 1 MiB sau khi mã hóa UTF-8
+
+  function count(set) {
+    const value = Number(set.fixedPaperCount);
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
+  }
+
+  function label(number) {
+    return 'Đề cố định ' + String(number).padStart(2, '0');
+  }
+
+  function fillOptions(select, total, selected = 1) {
+    select.replaceChildren();
+    const choices = document.createDocumentFragment();
+    for (let i = 1; i <= total; i++) choices.append(new Option(label(i), String(i)));
+    select.append(choices);
+    select.value = String(selected);
+  }
+
+  function splitSnapshot(value) {
+    const json = JSON.stringify(value);
+    const parts = [];
+    for (let start = 0; start < json.length;) {
+      let end = Math.min(start + partLength, json.length);
+      const last = json.charCodeAt(end - 1);
+      if (end < json.length && last >= 0xD800 && last <= 0xDBFF) end--;
+      parts.push(json.slice(start, end));
+      start = end;
+    }
+    return parts;
+  }
+
+  function draftPapers(set, requestedCount, bank) {
+    if (!Number.isSafeInteger(requestedCount) || requestedCount < 1 || requestedCount > maxCreateCount) {
+      throw new Error(`Nhập số đề cần tạo từ 1 đến ${maxCreateCount} trong một lần.`);
+    }
+    const layout = getExamQuestionLayout(set);
+    const durationSeconds = getExamDurationSeconds(set);
+    if (durationSeconds < 1) throw new Error('Thời gian làm bài phải lớn hơn 0.');
+    const scoring = validateExamGrading(set.grading, layout.total, durationSeconds);
+    const passScore = Number(set.passScore || set.minCorrect || Math.ceil(layout.total * 0.8));
+    if (!Number.isInteger(passScore) || passScore < 1 || passScore > layout.total) {
+      throw new Error('Số câu đúng tối thiểu của bộ đề chưa hợp lệ.');
+    }
+    const details = {
+      totalQuestions: layout.total,
+      criticalCount: layout.criticalCount,
+      durationSeconds,
+      passScore,
+      passRequireLiet: set.passRequireLiet !== false,
+      grading: scoring,
+      groupDetails: layout.groupCounts.map((count, index) => ({
+        count, name: String(set.groupDetails?.[index]?.name || `Nhóm ${index + 1}`)
+      }))
+    };
+    const drafts = [];
+    const encoder = new TextEncoder();
+    let writes = 2;
+    let bytes = 0;
+    for (let i = 0; i < requestedCount; i++) {
+      const questions = buildExamQuestions(set, layout, bank).map(q => ({
+        content: String(q.content || q.question || ''),
+        answers: q.answers.map(answer => String(answer ?? '')),
+        correctAnswer: q.correctAnswer,
+        isLiet: isLietQuestion(q),
+        imageUrl: String(q.imageUrl || ''),
+        groupIndex: getQuestionGroupIndex(q),
+        order: Number.isFinite(Number(q.order)) && q.order != null ? Number(q.order) : null
+      }));
+      const parts = splitSnapshot(questions);
+      writes += parts.length;
+      bytes += parts.reduce((sum, part) => sum + encoder.encode(JSON.stringify(part)).length + 1280, 0);
+      bytes += encoder.encode(JSON.stringify(details)).length;
+      if (writes > maxWrites || bytes > maxRequestBytes) {
+        throw new Error('Đợt tạo vượt dung lượng ghi của Firestore. Hãy giảm số đề mỗi lần tạo hoặc dùng đường dẫn cho ảnh nhúng dung lượng lớn.');
+      }
+      drafts.push({ details, parts });
+    }
+    return drafts;
+  }
+
+  async function appendPapers(db, setRef, requestId, drafts) {
+    const papers = setRef.collection(collectionName);
+    const receiptRef = papers.doc('generation-' + requestId);
+    try {
+      return await db.runTransaction(async transaction => {
+        const receipt = await transaction.get(receiptRef);
+        if (receipt.exists) return receipt.data();
+        const set = await transaction.get(setRef);
+        if (!set.exists) throw new Error('Bộ đề không còn tồn tại.');
+        if (set.data().deletingFixedPapers === true) throw new Error('Bộ đề đang được xóa.');
+        const first = count(set.data()) + 1;
+        const last = first + drafts.length - 1;
+        if (!Number.isSafeInteger(last)) throw new Error('Số thứ tự đề đã vượt giới hạn.');
+        drafts.forEach(({ details, parts }, offset) => {
+          const number = first + offset;
+          transaction.set(papers.doc(String(number)), {
+            type: 'paper', number, ...details, partCount: parts.length, data: parts[0]
+          });
+          parts.slice(1).forEach((data, index) => transaction.set(papers.doc(number + '-' + (index + 1)), {
+            type: 'part', number, index: index + 1, data
+          }));
+        });
+        const result = { type: 'generation', first, last };
+        transaction.set(receiptRef, result);
+        transaction.update(setRef, { fixedPaperCount: last });
+        return result;
+      });
+    } catch (error) {
+      // Nếu kết nối mất sau khi máy chủ đã lưu, nhận lại kết quả của chính đợt tạo này.
+      try {
+        const receipt = await receiptRef.get({ source: 'server' });
+        if (receipt.exists) return receipt.data();
+      } catch (_) {}
+      throw error;
+    }
+  }
+
+  async function readHeader(setRef, number) {
+    if (!Number.isSafeInteger(number) || number < 1) throw new Error('Chọn một đề cố định hợp lệ.');
+    const snapshot = await setRef.collection(collectionName).doc(String(number)).get({ source: 'server' });
+    if (!snapshot.exists) throw new Error('Đề cố định này chưa có dữ liệu.');
+    const paper = snapshot.data();
+    if (paper.type !== 'paper' || paper.number !== number ||
+        !Number.isSafeInteger(paper.partCount) || paper.partCount < 1 || paper.partCount > maxCreateCount ||
+        !Number.isSafeInteger(paper.totalQuestions) || paper.totalQuestions < 1 ||
+        !Number.isSafeInteger(paper.durationSeconds) || paper.durationSeconds < 1 ||
+        !Number.isSafeInteger(paper.passScore) || paper.passScore < 1 || paper.passScore > paper.totalQuestions ||
+        !Number.isSafeInteger(paper.criticalCount) || paper.criticalCount < 0 || paper.criticalCount > paper.totalQuestions ||
+        typeof paper.data !== 'string') {
+      throw new Error('Dữ liệu cấu hình của đề cố định chưa hợp lệ.');
+    }
+    return paper;
+  }
+
+  async function readPaper(setRef, number) {
+    const paper = await readHeader(setRef, number);
+    const collection = setRef.collection(collectionName);
+    const additional = await Promise.all(Array.from({ length: paper.partCount - 1 }, async (_, offset) => {
+      const index = offset + 1;
+      const snapshot = await collection.doc(number + '-' + index).get({ source: 'server' });
+      const part = snapshot.data();
+      if (part?.type !== 'part' || part.number !== number || part.index !== index || typeof part.data !== 'string') {
+        throw new Error('Thiếu một phần dữ liệu của đề cố định.');
+      }
+      return part.data;
+    }));
+    let questions;
+    try { questions = JSON.parse(paper.data + additional.join('')); }
+    catch (_) { throw new Error('Không đọc được nội dung của đề cố định.'); }
+    if (!Array.isArray(questions) || questions.length !== paper.totalQuestions || questions.some(q =>
+      !q || !Array.isArray(q.answers) || q.answers.length < 2 ||
+      normalizeExamAnswer(q.correctAnswer, q.answers.length) !== q.correctAnswer
+    ) || questions.filter(isLietQuestion).length !== paper.criticalCount) {
+      throw new Error('Danh sách câu hỏi của đề cố định chưa đầy đủ hoặc có đáp án không hợp lệ.');
+    }
+    const { data, ...metadata } = paper;
+    return { ...metadata, questions };
+  }
+
+  return { collectionName, maxCreateCount, count, label, fillOptions, loadQuestionsForSet, buildExamQuestions,
+    draftPapers, appendPapers, readHeader, readPaper };
+})();
 </script>
 <style>
 .room-list-filters { display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-bottom:16px; }
@@ -593,6 +921,28 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
 .q-item:hover { border-color: var(--accent); box-shadow: var(--shadow-sm); }
 .q-item-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: var(--bg-table-head); cursor: pointer; user-select: none; }
 .q-item-header:hover { background: var(--bg-hover); }
+.question-liet-options { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px 16px; border-bottom:1px solid var(--border); }
+.question-liet-options[hidden] { display:none; }
+.question-liet-options button:disabled { opacity:.55; cursor:default; transform:none; }
+.question-liet-count, .question-liet-help { font-size:12px; color:var(--text-secondary); }
+.question-liet-help { display:block; margin-top:6px; }
+.question-liet-pick { width:16px; height:16px; flex:none; margin-right:4px; accent-color:var(--accent); cursor:pointer; }
+.question-liet-edit { display:flex; align-items:center; gap:8px; padding:0 0 14px; font-size:14px; font-weight:600; }
+#editQIsLiet { width:18px; height:18px; flex:none; margin:0; padding:0; accent-color:var(--accent); }
+#editQuestionModal .question-liet-edit label { margin:0; cursor:pointer; }
+.question-liet-flag { display:inline-block; margin-left:7px; color:#805500; font-weight:700; }
+.fixed-paper-controls { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
+.fixed-paper-controls label { display:grid; gap:5px; font-size:13px; font-weight:600; }
+.fixed-paper-controls :is(input, select) {
+    min-height:36px; min-width:108px; padding:6px 10px; border:1px solid var(--border);
+    border-radius:var(--radius-sm); background:var(--bg-input); color:var(--text-primary);
+    font:inherit; font-weight:400;
+}
+.fixed-paper-help { margin:8px 0 12px; color:var(--text-secondary); font-size:13px; }
+#fixedPaperPreview { max-height:320px; overflow:auto; margin-top:12px; font-size:13px; }
+#fixedPaperPreview ol { padding-left:24px; margin-top:8px; }
+#fixedPaperPreview li { margin-bottom:8px; overflow-wrap:anywhere; }
+[data-theme="dark"] .question-liet-flag { color:#ffd477; }
 .q-item-num { display: flex; align-items: center; gap: 10px; }
 .q-num-badge { background: var(--accent); color: white; width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex-shrink: 0; }
 .q-item-body { padding: 14px 16px; border-top: 1px solid var(--border-light); }
@@ -2615,7 +2965,7 @@ const LIVE_MONITOR_CSS = `
 
                      placeholder="Số câu hỏi giới hạn trong 1 đề"
 
-                     oninput="updateConfigSummary(); updateLietPositions()"
+                     oninput="updateLietPositions(); updateConfigSummary()"
 
                      style="font-size:16px;padding:12px 14px;font-weight:700;border:2px solid var(--accent);">
 
@@ -2732,7 +3082,7 @@ const LIVE_MONITOR_CSS = `
 
             <input type="checkbox" id="configHasLiet" onchange="toggleConfigLiet()">
 
-            <span>⚠ Có câu hỏi liệt</span>
+            <span>⚠ Có câu điểm liệt</span>
 
           </label>
 
@@ -2741,17 +3091,20 @@ const LIVE_MONITOR_CSS = `
             <div class="form-row">
 
               <div class="form-group">
-
-                <label>Số lượng câu liệt</label>
-
-                <input type="number" id="configLietCount" min="1" max="20" value="1"
-
+                <label for="configLietCount">Số câu điểm liệt trong đề</label>
+                <input type="number" id="configLietCount" min="1" step="1" value="1"
                        oninput="updateLietPositions(); updateConfigSummary()" style="font-size:15px;padding:10px 14px;">
-
+              </div>
+              <div class="form-group">
+                <label for="configSeparateLietCount">Số câu lấy từ kho liệt riêng</label>
+                <input type="number" id="configSeparateLietCount" min="0" step="1" value="0"
+                       oninput="updateConfigSummary()" aria-describedby="configLietAllocation" style="font-size:15px;padding:10px 14px;">
               </div>
 
             </div>
 
+            <p id="configLietAllocation" class="question-liet-help" role="status"></p>
+            <small class="question-liet-help">Để trống toàn bộ vị trí để xếp câu liệt ngẫu nhiên.</small>
             <div id="lietPositionsContainer" style="margin-top:10px;"></div>
 
             
@@ -2760,7 +3113,7 @@ const LIVE_MONITOR_CSS = `
 
             <div style="margin-top:14px;padding-top:14px;border-top:1px solid rgba(255,193,7,0.3);">
 
-              <label style="font-weight:600;font-size:13px;">📤 Import câu hỏi liệt từ Excel</label>
+              <label for="configLietFile" style="font-weight:600;font-size:13px;">📤 Nhập câu hỏi vào kho liệt riêng từ Excel</label>
 
               <input type="file" id="configLietFile" accept=".xlsx,.xls" onchange="handleConfigLietFileUpload(this)" style="margin-top:6px;">
 
@@ -2804,6 +3157,32 @@ const LIVE_MONITOR_CSS = `
 
         <div id="configGroupsContainer"></div>
 
+        <section class="section-card" style="margin-top:16px;" aria-labelledby="configFixedPaperTitle">
+          <h4 id="configFixedPaperTitle" class="section-title">Đề cố định</h4>
+          <div class="fixed-paper-controls">
+            <label for="configFixedMode">Hình thức làm bài
+              <select id="configFixedMode">
+                <option value="random">Tổ hợp ngẫu nhiên</option>
+                <option value="fixed">Dùng đề cố định</option>
+              </select>
+            </label>
+            <label for="fixedPaperAmount">Số đề tạo thêm
+              <input type="number" id="fixedPaperAmount" min="1" step="1" value="1">
+            </label>
+            <button type="button" id="createFixedPapersBtn" class="btn btn-primary" onclick="createFixedPapers()">Tạo thêm đề</button>
+          </div>
+          <p class="fixed-paper-help">Mỗi đề lấy theo cơ cấu đã lưu. Khi chọn Dùng đề cố định, bấm Lưu cấu hình để áp dụng.</p>
+          <p id="fixedPaperStatus" class="fixed-paper-help" role="status"></p>
+          <div id="fixedPaperExisting" hidden>
+            <div class="fixed-paper-controls">
+              <label for="fixedPaperPreviewSelect">Đề đã tạo
+                <select id="fixedPaperPreviewSelect" onchange="clearFixedPaperPreview()"></select>
+              </label>
+              <button type="button" id="previewFixedPaperBtn" class="btn btn-outline" onclick="previewFixedPaper()">Xem đề</button>
+            </div>
+            <div id="fixedPaperPreview" role="region" aria-label="Nội dung đề cố định" hidden></div>
+          </div>
+        </section>
         
 
         <!-- Summary -->
@@ -3246,6 +3625,11 @@ const LIVE_MONITOR_CSS = `
 
         </div>
 
+        <div class="question-liet-options" id="viewLietOptions">
+          <button type="button" class="btn btn-warning btn-sm" id="markViewLiet" onclick="saveSelectedQuestionFlags(true)" disabled>Đánh dấu câu liệt</button>
+          <button type="button" class="btn btn-outline btn-sm" id="unmarkViewLiet" onclick="saveSelectedQuestionFlags(false)" disabled>Bỏ dấu câu liệt</button>
+          <span id="viewLietSelection" class="question-liet-count" role="status">Đã chọn 0 câu</span>
+        </div>
         <div style="padding:16px;" id="viewQuestionsListContainer">
 
           <div style="text-align:center; padding:40px; color:var(--text-muted);">
@@ -3284,9 +3668,9 @@ const LIVE_MONITOR_CSS = `
 
         
 
-        <label>Nhóm câu hỏi</label>
+        <label for="editQGroupSelect">Nhóm câu hỏi</label>
 
-        <select id="editQGroupSelect" 
+        <select id="editQGroupSelect" onchange="syncEditQuestionLiet()"
 
                 style="width:100%; padding:10px 12px; margin-bottom:14px; border-radius:var(--radius-sm); border:1px solid var(--border); font-size:14px; background:var(--bg-input); color:var(--text-primary); transition:var(--transition);" 
 
@@ -3294,9 +3678,14 @@ const LIVE_MONITOR_CSS = `
 
                 onblur="this.style.borderColor='var(--border)'">
 
-          <option value="-99">⚠ Câu liệt</option>
+          <option value="-1">Kho câu liệt riêng</option>
 
         </select>
+
+        <div class="question-liet-edit">
+          <input type="checkbox" id="editQIsLiet">
+          <label for="editQIsLiet">Đánh dấu là câu điểm liệt</label>
+        </div>
 
         
 
@@ -3416,7 +3805,7 @@ const LIVE_MONITOR_CSS = `
 
           <button class="btn btn-secondary" onclick="closeModal('editQuestionModal')">Hủy</button>
 
-          <button class="btn btn-success" onclick="saveEditedQuestion()">💾 Lưu thay đổi</button>
+          <button class="btn btn-success" id="saveEditQuestion" onclick="saveEditedQuestion()">💾 Lưu thay đổi</button>
 
         </div>
 
@@ -4688,8 +5077,12 @@ D. Đáp án D
           <div><label style="font-size:13px;font-weight:600;color:#555;display:block;margin-bottom:4px;">Cho phép vào muộn (phút, 0 = không cho)</label>
             <input type="number" id="roomLateInput" value="0" min="0" max="60" style="width:100%;padding:10px;border:1.5px solid #ddd;border-radius:8px;font-size:14px;box-sizing:border-box;"></div>
 
-          <div><label style="font-size:13px;font-weight:600;color:#555;display:block;margin-bottom:4px;">Bộ đề thi *</label>
-            <select id="roomSetSelect" style="width:100%;padding:10px;border:1.5px solid #ddd;border-radius:8px;font-size:14px;box-sizing:border-box;"><option value="">-- Chọn bộ đề --</option></select></div>
+          <div><label for="roomSetSelect" style="font-size:13px;font-weight:600;color:#555;display:block;margin-bottom:4px;">Bộ đề thi *</label>
+            <select id="roomSetSelect" onchange="syncRoomFixedPaper()" style="width:100%;padding:10px;border:1.5px solid #ddd;border-radius:8px;font-size:14px;box-sizing:border-box;"><option value="">-- Chọn bộ đề --</option></select></div>
+          <div id="roomFixedPaperWrap" hidden>
+            <label for="roomFixedPaperNumber" style="font-size:13px;font-weight:600;color:#555;display:block;margin-bottom:4px;">Đề cố định dùng cho phòng</label>
+            <select id="roomFixedPaperNumber" style="width:100%;padding:10px;border:1.5px solid #ddd;border-radius:8px;font-size:14px;box-sizing:border-box;"></select>
+          </div>
 
           <div><label style="font-size:13px;font-weight:600;color:#555;display:block;margin-bottom:4px;">Đối tượng dự thi</label>
             <select id="roomEligType" onchange="toggleEligFields()" style="width:100%;padding:10px;border:1.5px solid #ddd;border-radius:8px;font-size:14px;box-sizing:border-box;">
@@ -6213,14 +6606,15 @@ function showCreateRoomModal(roomId = null) {
     // Điền danh sách bộ đề vào select
     const sel = document.getElementById('roomSetSelect');
     if (sel && typeof allQuestionSets !== 'undefined') {
-        sel.innerHTML = '<option value="">-- Chọn bộ đề --</option>' +
-            allQuestionSets.map(s => `<option value="${s.code}">${s.name || s.code}</option>`).join('');
+        sel.replaceChildren(new Option('-- Chọn bộ đề --', ''),
+            ...allQuestionSets.map(s => new Option(s.name || s.code, s.code)));
     }
 
     const errEl = document.getElementById('roomModalError');
     if (errEl) { errEl.style.display='none'; errEl.textContent=''; }
 
     const titleEl = document.getElementById('roomModalTitle');
+    let pinnedPaper = 0;
     if (roomId) {
         if (titleEl) titleEl.innerText = '📝 Chỉnh sửa phòng thi';
         // Tra cứu từ _allRooms (danh sách phòng thi thực)
@@ -6231,6 +6625,7 @@ function showCreateRoomModal(roomId = null) {
             if(g('roomLateInput'))  g('roomLateInput').value  = room.lateEntryMinutes || 0;
             if(g('roomRulesInput')) g('roomRulesInput').value = room.rules || '';
             if(g('roomSetSelect') && room.setCode) g('roomSetSelect').value = room.setCode;
+            pinnedPaper = Number(room.fixedPaperNumber) || 0;
             g('roomStartInput').value = roomDateTimeInputValue(room.startAt);
             g('roomEndInput').value = roomDateTimeInputValue(room.endAt);
             if(room.eligibility) {
@@ -6242,7 +6637,18 @@ function showCreateRoomModal(roomId = null) {
     } else {
         if (titleEl) titleEl.innerText = '➕ Tạo phòng thi mới';
     }
+    syncRoomFixedPaper(pinnedPaper);
     modal.style.display = 'flex';
+}
+
+function syncRoomFixedPaper(pinnedPaper = 0) {
+    const code = document.getElementById('roomSetSelect').value;
+    const set = allQuestionSets.find(item => item.code === code);
+    const wrap = document.getElementById('roomFixedPaperWrap');
+    const select = document.getElementById('roomFixedPaperNumber');
+    wrap.hidden = !set || (set.fixedPapersEnabled !== true && !pinnedPaper);
+    if (wrap.hidden) select.replaceChildren();
+    else ExamPapers.fillOptions(select, ExamPapers.count(set), pinnedPaper || 1);
 }
 
 function refreshRooms() {
@@ -6299,7 +6705,15 @@ async function saveRoom() {
     if(errEl) errEl.style.display='none';
 
     const selOpt = g('roomSetSelect');
-    const setName = selOpt ? (selOpt.options[selOpt.selectedIndex]?.text || setCode) : setCode;
+    const set = allQuestionSets.find(item => item.code === setCode);
+    const requiresFixedPaper = !g('roomFixedPaperWrap').hidden;
+    const fixedPaperNumber = requiresFixedPaper ? Number(g('roomFixedPaperNumber').value) : 0;
+    if (requiresFixedPaper && (!Number.isSafeInteger(fixedPaperNumber) || fixedPaperNumber < 1 ||
+        fixedPaperNumber > ExamPapers.count(set || {}))) {
+        return showErr('Hãy chọn một đề cố định đã tạo cho phòng thi.');
+    }
+    const setName = (selOpt?.selectedOptions[0]?.text || setCode) +
+        (fixedPaperNumber ? ' · ' + ExamPapers.label(fixedPaperNumber) : '');
 
     const eligValues = eligType === 'all' ? [] : eligRaw.split('\n').map(s=>s.trim()).filter(Boolean);
 
@@ -6307,6 +6721,7 @@ async function saveRoom() {
         title,
         setCode,
         setName,
+        ...(fixedPaperNumber ? { fixedPaperNumber } : {}),
         rules,
         lateEntryMinutes: late,
         eligibility: { type: eligType, values: eligValues },
@@ -6331,7 +6746,9 @@ async function saveRoom() {
                     closedAt: firebase.firestore.FieldValue.delete(),
                     roomSignal: firebase.firestore.FieldValue.delete()
                 } : {};
-                transaction.update(ref, { ...roomData, ...reset });
+                const clearPin = !fixedPaperNumber && room.fixedPaperNumber != null
+                    ? { fixedPaperNumber: firebase.firestore.FieldValue.delete() } : {};
+                transaction.update(ref, { ...roomData, ...reset, ...clearPin });
             });
         } else {
             await db.collection('examRooms').add({
@@ -8304,7 +8721,8 @@ function loadQuestionSets() {
 
                 <td><b>${escapeHtml(s.code)}</b></td>
 
-                <td style="text-align:left">${escapeHtml(s.name)}</td>
+                <td style="text-align:left">${escapeHtml(s.name)}${s.fixedPapersEnabled === true
+                    ? `<div style="font-size:12px;color:var(--text-muted);">${ExamPapers.count(s)} đề cố định</div>` : ''}</td>
 
                 <td><b style="color:var(--accent)">${s.actualCount !== undefined ? s.actualCount : (s.totalQuestions || 0)}</b></td>
 
@@ -8370,9 +8788,10 @@ async function toggleSetStatus(code, newStatus) {
 
     try {
 
-        await db.collection('questionSets').doc(code).update({ status: newStatus, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
-
         const s = allQuestionSets.find(x => x.code === code);
+        if (!s) return;
+        if (s.deletingFixedPapers === true) throw new Error('Bộ đề đang chờ xóa. Hãy hoàn tất thao tác xóa.');
+        await db.collection('questionSets').doc(s.id || code).update({ status: newStatus, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
 
         if (s) s.status = newStatus;
 
@@ -8642,7 +9061,7 @@ async function saveNewQuestionSet() {
 
             totalQuestions: 0, examTime: 20, passScore: 0, passRequireLiet: true,
 
-            status: 'active', lietQuestion: hasLiet ? 1 : 0, lietCount: hasLiet ? 1 : 0,
+            status: 'active', lietQuestion: hasLiet ? 1 : 0, lietCount: hasLiet ? 1 : 0, lietSeparateCount: 0,
 
             isGuestDemo: isGuestDemo,
 
@@ -8668,7 +9087,9 @@ async function deleteSet(code) {
 
     if (!s) return;
 
-    const ok = await showConfirm('Xóa bộ đề', `Xóa "${s.name}" cùng tất cả câu hỏi?`, '🗑');
+    const fixedCount = ExamPapers.count(s);
+    const fixed = fixedCount ? ` và ${fixedCount} đề cố định đã lưu` : '';
+    const ok = await showConfirm('Xóa bộ đề', `Xóa "${s.name}" cùng tất cả câu hỏi${fixed}?`, '🗑');
 
     if (!ok) return;
 
@@ -8692,7 +9113,7 @@ async function deleteSet(code) {
 
         }
 
-        await db.collection('questionSets').doc(code).delete();
+        await deleteSetWithFixedPapers(db.collection('questionSets').doc(s.id || code), s);
 
         allQuestionSets = allQuestionSets.filter(x => x.code !== code);
 
@@ -8704,83 +9125,186 @@ async function deleteSet(code) {
 
 }
 
+async function deleteSetWithFixedPapers(ref, localSet) {
+    const hasChildData = await db.runTransaction(async transaction => {
+        const snapshot = await transaction.get(ref);
+        if (!snapshot.exists) return false;
+        const set = snapshot.data();
+        if (!ExamPapers.count(set) && set.deletingFixedPapers !== true) {
+            transaction.delete(ref);
+            return false;
+        }
+        transaction.update(ref, { status: 'locked', deletingFixedPapers: true });
+        return true;
+    });
+    if (!hasChildData) return;
+    if (localSet) Object.assign(localSet, { status: 'locked', deletingFixedPapers: true });
+    const records = await ref.collection(ExamPapers.collectionName).get({ source: 'server' });
+    for (let index = 0; index < records.docs.length; index += 400) {
+        const batch = db.batch();
+        for (const document of records.docs.slice(index, index + 400)) batch.delete(document.ref);
+        await batch.commit();
+    }
+    await ref.delete();
+}
+
 // ==========================================
 
 // 9. CẤU HÌNH ĐỀ THI (CONFIG SET)
 
 // ==========================================
 
+
 function showConfigPage(code) {
-
     const s = allQuestionSets.find(x => x.code === code);
-
     if (!s) return;
 
     currentSetForQuestions = code;
-
     showPage('set_config_page');
 
+    const total = Number(s.totalQuestions || s.questionCount || 0);
+    const criticalCount = getExamCriticalCount(s);
+    const counts = getExamGroupCounts(s);
+
     document.getElementById('configSetName').textContent = s.name;
-
     document.getElementById('configName').value = s.name;
-
     document.getElementById('configCode').value = s.code;
-
-    document.getElementById('configTotalQuestions').value = s.totalQuestions || '';
-
+    document.getElementById('configTotalQuestions').value = total || '';
     document.getElementById('configExamTime').value = s.examTime || 19;
-
     document.getElementById('configPassScore').value = s.passScore || s.minCorrect || '';
-
-    document.getElementById('configPassTotal').value = s.totalQuestions || '';
-
+    document.getElementById('configPassTotal').value = total || '';
     document.getElementById('configPassRequireLiet').checked = s.passRequireLiet !== false;
 
-    
+    document.getElementById('configHasLiet').checked = criticalCount > 0;
+    document.getElementById('configLietCount').value = criticalCount || 1;
+    document.getElementById('configSeparateLietCount').value = getSeparateLietCount(s, total, counts);
+    document.getElementById('lietPositionsContainer').replaceChildren();
 
-    const hasLiet = (s.lietCount || s.lietQuestion || 0) > 0;
-
-    document.getElementById('configHasLiet').checked = hasLiet;
-
-    document.getElementById('configLietCount').value = s.lietCount || s.lietQuestion || 1;
-
+    const container = document.getElementById('configGroupsContainer');
+    container.replaceChildren();
+    (s.groupDetails || []).forEach((group, index) => renderConfigGroupCard(container, index, group.name, counts[index]));
     toggleConfigLiet();
-
-    
-
-    const ct = document.getElementById('configGroupsContainer');
-
-    ct.innerHTML = '';
-
-    (s.groupDetails || []).forEach((g, i) => {
-
-        renderConfigGroupCard(ct, i, g.name, g.count || 0);
-
+    document.querySelectorAll('.liet-position-input').forEach((input, index) => {
+        input.value = s.lietPositions?.[index] ?? '';
     });
-
-    document.getElementById('configGroupCount').textContent = (s.groupDetails || []).length;
     loadConfigGrading(s.grading);
-
-    
-
-    if (hasLiet && s.lietPositions?.length) {
-        const inputs = document.querySelectorAll('.liet-position-input');
-        s.lietPositions.forEach((position, index) => { if (inputs[index]) inputs[index].value = position; });
-    }
-    updateConfigSummary();
-
-    
+    document.getElementById('configFixedMode').value = s.fixedPapersEnabled === true ? 'fixed' : 'random';
+    document.getElementById('fixedPaperAmount').value = '1';
+    document.getElementById('fixedPaperAmount').max = ExamPapers.maxCreateCount;
+    renderFixedPaperConfig(s);
 
     document.getElementById('configLietFile').value = '';
-
     document.getElementById('configLietFileStatus').style.display = 'none';
-
     document.getElementById('configLietPreview').style.display = 'none';
-
     document.getElementById('saveLietBtn').style.display = 'none';
-
     pendingLietQuestions = [];
+}
 
+const pendingFixedPaperGenerations = new Map();
+let fixedPaperCreationBusy = false;
+let fixedPaperPreviewRequest = 0;
+
+function renderFixedPaperConfig(set) {
+    const selected = document.getElementById('fixedPaperPreviewSelect');
+    const amount = document.getElementById('fixedPaperAmount');
+    const count = ExamPapers.count(set);
+    const pending = pendingFixedPaperGenerations.get(set.id || set.code);
+    document.getElementById('fixedPaperStatus').textContent = count
+        ? `Đã tạo ${count} đề cố định.` : 'Chưa có đề cố định.';
+    document.getElementById('fixedPaperExisting').hidden = count === 0;
+    ExamPapers.fillOptions(selected, count, Number(selected.value) || 1);
+    if (count && !selected.value) selected.value = '1';
+    if (pending) amount.value = String(pending.drafts.length);
+    amount.disabled = Boolean(pending) || fixedPaperCreationBusy;
+    const button = document.getElementById('createFixedPapersBtn');
+    button.disabled = fixedPaperCreationBusy;
+    button.textContent = pending ? 'Thử lưu lại' : 'Tạo thêm đề';
+    clearFixedPaperPreview();
+}
+
+async function createFixedPapers() {
+    const set = allQuestionSets.find(item => item.code === currentSetForQuestions);
+    if (!set || fixedPaperCreationBusy) return;
+    const setId = set.id || set.code;
+    const input = document.getElementById('fixedPaperAmount');
+    const button = document.getElementById('createFixedPapersBtn');
+    const amount = Number(input.value);
+    let request = pendingFixedPaperGenerations.get(setId);
+    if (!request && (!Number.isSafeInteger(amount) || amount < 1 || amount > ExamPapers.maxCreateCount)) {
+        return showToast(`Nhập số đề từ 1 đến ${ExamPapers.maxCreateCount}.`, 'error');
+    }
+    fixedPaperCreationBusy = true;
+    input.disabled = true;
+    button.disabled = true;
+    showLoading('Đang tạo đề cố định...');
+    try {
+        const ref = db.collection('questionSets').doc(setId);
+        if (!request) {
+            const snapshot = await ref.get({ source: 'server' });
+            if (!snapshot.exists || snapshot.data().deletingFixedPapers === true) throw new Error('Bộ đề không còn để tạo thêm đề.');
+            const latest = { ...snapshot.data(), id: snapshot.id, code: snapshot.data().code || set.code };
+            const bank = await ExamPapers.loadQuestionsForSet(db, latest);
+            request = { id: ref.collection(ExamPapers.collectionName).doc().id, drafts: ExamPapers.draftPapers(latest, amount, bank) };
+            pendingFixedPaperGenerations.set(setId, request);
+        }
+        const result = await ExamPapers.appendPapers(db, ref, request.id, request.drafts);
+        pendingFixedPaperGenerations.delete(setId);
+        set.fixedPaperCount = Math.max(ExamPapers.count(set), result.last);
+        if (currentSetForQuestions === set.code) {
+            renderFixedPaperConfig(set);
+            document.getElementById('fixedPaperPreviewSelect').value = String(result.first);
+        }
+        const range = result.first === result.last ? ExamPapers.label(result.first)
+            : `${ExamPapers.label(result.first)} đến ${ExamPapers.label(result.last)}`;
+        showToast(`Đã lưu ${range}.`, 'success');
+    } catch (error) {
+        const retry = pendingFixedPaperGenerations.has(setId);
+        const status = document.getElementById('fixedPaperStatus');
+        const message = error.code === 'permission-denied'
+            ? 'Chưa có quyền ghi đề cố định. Hãy áp dụng Firestore Rules cho bộ đề.'
+            : error.message;
+        status.textContent = `${message}${retry ? ' Bấm Thử lưu lại để tiếp tục đợt này.' : ''}`;
+        showToast(message, 'error');
+    } finally {
+        fixedPaperCreationBusy = false;
+        const retry = pendingFixedPaperGenerations.has(setId);
+        input.disabled = retry;
+        button.disabled = false;
+        button.textContent = retry ? 'Thử lưu lại' : 'Tạo thêm đề';
+        hideLoading();
+    }
+}
+
+function clearFixedPaperPreview() {
+    fixedPaperPreviewRequest++;
+    const target = document.getElementById('fixedPaperPreview');
+    target.replaceChildren();
+    target.hidden = true;
+}
+
+async function previewFixedPaper() {
+    const set = allQuestionSets.find(item => item.code === currentSetForQuestions);
+    const number = Number(document.getElementById('fixedPaperPreviewSelect').value);
+    if (!set || number < 1) return;
+    const version = ++fixedPaperPreviewRequest;
+    const target = document.getElementById('fixedPaperPreview');
+    target.hidden = false;
+    target.textContent = 'Đang tải nội dung đề…';
+    try {
+        const paper = await ExamPapers.readPaper(db.collection('questionSets').doc(set.id || set.code), number);
+        if (version !== fixedPaperPreviewRequest) return;
+        const summary = document.createElement('strong');
+        summary.textContent = `${ExamPapers.label(number)} · ${paper.totalQuestions} câu · ${formatExamDuration(paper.durationSeconds)} · Đạt từ ${paper.passScore} câu đúng`;
+        const list = document.createElement('ol');
+        for (const question of paper.questions) {
+            const item = document.createElement('li');
+            item.textContent = (isLietQuestion(question) ? '[Điểm liệt] ' : '') + question.content;
+            list.append(item);
+        }
+        target.replaceChildren(summary, list);
+    } catch (error) {
+        if (version === fixedPaperPreviewRequest) target.textContent = 'Không tải được nội dung đề. ' + error.message;
+    }
 }
 
 function loadConfigGrading(grading) {
@@ -8824,7 +9348,6 @@ function readConfigGrading(set, previous) {
         return previous ? { ...previous, enabled: false } : null;
     }
 
-    const layout = getGradedExamLayout(set);
     const duration = getExamDurationSeconds(set);
     const rules = Array.from(document.querySelectorAll('#configGradingRows .grading-rule-row'), row => {
         const minCorrect = row.querySelector('.grading-min-correct').value.trim();
@@ -8835,7 +9358,7 @@ function readConfigGrading(set, previous) {
         };
     });
     const passPoints = parseExamPoints(document.getElementById('configGradingPassPoints').value);
-    return validateExamGrading({ enabled: true, passPoints, rules }, layout.total, duration);
+    return validateExamGrading({ enabled: true, passPoints, rules }, Number(set.totalQuestions || set.questionCount), duration);
 }
 
 function renderConfigGroupCard(container, index, name, count) {
@@ -8958,111 +9481,76 @@ function renumberConfigGroups() {
 
 }
 
+
 function getLietPositions() {
-
-    return [...document.querySelectorAll('.liet-position-input')].map(inp => parseInt(inp.value, 10) || 0).filter(v => v > 0);
-
+    const values = [...document.querySelectorAll('.liet-position-input')].map(input => input.value);
+    return values.some(Boolean) ? values.map(Number) : [];
 }
 
 function updateLietPositions() {
-
-    const count = parseInt(document.getElementById('configLietCount').value, 10) || 0;
-
-    const totalQ = parseInt(document.getElementById('configTotalQuestions').value, 10) || 0;
-
+    const countInput = document.getElementById('configLietCount');
+    const totalInput = document.getElementById('configTotalQuestions');
     const container = document.getElementById('lietPositionsContainer');
-
-    if (!container) return;
-
-    container.innerHTML = '';
-
-    for (let i = 0; i < count; i++) {
-
+    const values = [...container.querySelectorAll('.liet-position-input')].map(input => input.value);
+    const total = Number(totalInput.value);
+    countInput.max = Math.max(total, 1);
+    const count = Math.max(0, Math.min(Number(countInput.value) || 0, total, Number(totalInput.max)));
+    container.replaceChildren();
+    for (let i = 0; i < Math.floor(count); i++) {
         const item = document.createElement('div');
-
         item.className = 'liet-pos-item';
-
-        item.innerHTML = `
-
-            <label>Câu liệt ${count > 1 ? (i + 1) : ''} là câu số:</label>
-
-            <input type="number" class="liet-position-input" min="1" max="${totalQ || 200}" value="${i + 1}" oninput="updateConfigSummary()">
-
-        `;
-
+        item.innerHTML = `<label for="lietPosition${i}">Vị trí câu liệt ${i + 1}</label>
+            <input type="number" id="lietPosition${i}" class="liet-position-input" min="1" max="${total}" step="1"
+                placeholder="Ngẫu nhiên" oninput="updateConfigSummary()">`;
+        item.querySelector('input').value = values[i] || '';
         container.appendChild(item);
-
     }
-
 }
 
 function toggleConfigLiet() {
-
     const checked = document.getElementById('configHasLiet').checked;
-
     document.getElementById('configLietContainer').style.display = checked ? 'block' : 'none';
-
     if (checked) updateLietPositions();
-
     updateConfigSummary();
-
 }
 
 function updateConfigSummary() {
-
-    const total = parseInt(document.getElementById('configTotalQuestions').value, 10) || 0;
-
-    const examTime = parseInt(document.getElementById('configExamTime').value, 10) || 0;
-
-    const passScore = parseInt(document.getElementById('configPassScore').value, 10) || 0;
-
+    const total = Number(document.getElementById('configTotalQuestions').value);
+    const examTime = Number(document.getElementById('configExamTime').value);
+    const passScore = Number(document.getElementById('configPassScore').value);
     const hasLiet = document.getElementById('configHasLiet').checked;
-
-    const lietCount = hasLiet ? (parseInt(document.getElementById('configLietCount').value, 10) || 0) : 0;
-
+    const lietCount = hasLiet ? Number(document.getElementById('configLietCount').value) : 0;
+    const separateInput = document.getElementById('configSeparateLietCount');
+    separateInput.max = Math.max(0, lietCount);
+    const separateCount = hasLiet ? Number(separateInput.value) : 0;
     const lietPositions = hasLiet ? getLietPositions() : [];
-
-    const groupInputs = document.querySelectorAll('.group-count');
-
-    
+    const groupInputs = [...document.querySelectorAll('.group-count')];
+    const allocated = groupInputs.reduce((sum, input) => sum + Number(input.value), 0);
+    const remaining = total - allocated - separateCount;
 
     document.getElementById('configPassTotal').value = total;
-
-    let allocated = 0;
-
-    groupInputs.forEach(i => allocated += parseInt(i.value, 10) || 0);
-
-    const gradingEnabled = document.getElementById('configGradingEnabled').checked;
-    const remain = total - allocated - (gradingEnabled ? lietCount : 0);
-
-    
-
     document.getElementById('totalAllocated').textContent = allocated;
-
-    document.getElementById('remainingQuestions').textContent = remain;
-
-    document.getElementById('remainingQuestions').style.color = remain < 0 ? 'var(--danger)' : remain === 0 ? 'var(--success)' : 'var(--warning)';
+    const remainingEl = document.getElementById('remainingQuestions');
+    remainingEl.textContent = remaining;
+    remainingEl.style.color = remaining < 0 ? 'var(--danger)' : remaining === 0 ? 'var(--success)' : 'var(--warning)';
+    document.getElementById('configLietAllocation').textContent = Number.isInteger(separateCount) && separateCount >= 0 && separateCount <= lietCount
+        ? `${lietCount - separateCount} câu liệt tính trong chỉ tiêu nhóm · ${separateCount} câu từ kho liệt riêng. Tổng phân bổ nhóm cần ${total - separateCount} câu.`
+        : 'Số câu từ kho riêng phải nằm trong số câu liệt của đề.';
 
     document.getElementById('configSummaryTotal').textContent = total;
-
     document.getElementById('configSummaryGroups').textContent = groupInputs.length;
-
-    // Update group count badge in header
-
-    const gcEl = document.getElementById('configGroupCount');
-
-    if (gcEl) gcEl.textContent = groupInputs.length;
-
+    document.getElementById('configGroupCount').textContent = groupInputs.length;
     document.getElementById('configSummaryTime').textContent = examTime || '-';
 
+    const gradingEnabled = document.getElementById('configGradingEnabled').checked;
     const passPoints = parseExamPoints(document.getElementById('configGradingPassPoints').value);
     const passText = passScore > 0 ? `${passScore}/${total} câu` : '-';
     document.getElementById('configSummaryPass').textContent = gradingEnabled && Number.isFinite(passPoints)
         ? passText + ' · ' + formatExamPoints(passPoints) + ' điểm'
         : passText;
-
-    document.getElementById('configSummaryLiet').textContent = hasLiet && lietCount > 0 ? `${lietCount} câu (vị trí: ${lietPositions.join(', ') || '?'})` : 'Không';
-
+    document.getElementById('configSummaryLiet').textContent = hasLiet && lietCount > 0
+        ? `${lietCount} câu · ${lietPositions.length ? 'vị trí ' + lietPositions.map(value => value || '…').join(', ') : 'vị trí ngẫu nhiên'}`
+        : 'Không';
 }
 
 function handleConfigLietFileUpload(inp) {
@@ -9207,6 +9695,7 @@ async function saveLietQuestions() {
 
         }
 
+        _allQuestionsCache = null;
         showToast('Đã lưu câu hỏi liệt!', 'success');
 
         pendingLietQuestions = [];
@@ -9225,115 +9714,71 @@ async function saveLietQuestions() {
 
 }
 
+
 async function saveQuestionSetConfig() {
-
     const code = currentSetForQuestions;
-
     const s = allQuestionSets.find(x => x.code === code);
-
     if (!s) return;
 
-    
-
-    const totalQuestions = parseInt(document.getElementById('configTotalQuestions').value, 10) || 0;
-
+    const totalQuestions = Number(document.getElementById('configTotalQuestions').value);
     const examTime = parseInt(document.getElementById('configExamTime').value, 10) || 19;
-
-    const passScore = parseInt(document.getElementById('configPassScore').value, 10) || 0;
-
+    const passScore = Number(document.getElementById('configPassScore').value);
     const passRequireLiet = document.getElementById('configPassRequireLiet').checked;
-
     const hasLiet = document.getElementById('configHasLiet').checked;
-
-    const lietCount = hasLiet ? (parseInt(document.getElementById('configLietCount').value, 10) || 0) : 0;
-
+    const lietCount = hasLiet ? Number(document.getElementById('configLietCount').value) : 0;
+    const lietSeparateCount = hasLiet ? Number(document.getElementById('configSeparateLietCount').value) : 0;
     const lietPositions = hasLiet ? getLietPositions() : [];
+    const useFixedPapers = document.getElementById('configFixedMode').value === 'fixed';
 
-    
-
-    if (totalQuestions <= 0) return showToast('Nhập tổng câu!', 'error');
-
-    if (passScore <= 0) return showToast('Nhập số câu đạt tối thiểu!', 'error');
-
+    if (!Number.isSafeInteger(totalQuestions) || totalQuestions <= 0) return showToast('Nhập tổng số câu hợp lệ!', 'error');
+    if (!Number.isSafeInteger(passScore) || passScore <= 0) return showToast('Nhập số câu đạt tối thiểu!', 'error');
     if (passScore > totalQuestions) return showToast('Số câu đạt không thể > tổng câu!', 'error');
-
-    
-
-    const groupCounts = [...document.querySelectorAll('.group-count')].map(i => parseInt(i.value, 10) || 0);
+    if (hasLiet && lietCount < 1) return showToast('Hãy nhập số câu điểm liệt trong đề.', 'error');
 
     const groupNameInputs = [...document.querySelectorAll('.group-name-input')];
-
-    const sum = groupCounts.reduce((a, b) => a + b, 0);
-
-    if (sum > totalQuestions) return showToast(`Tổng phân bổ nhóm (${sum}) > tổng câu (${totalQuestions})!`, 'error');
-
-    // Validate all groups have names
-
-    for (let i = 0; i < groupNameInputs.length; i++) {
-
-        if (!groupNameInputs[i].value.trim()) {
-
-            showToast(`Nhóm ${i + 1} chưa có tên! Vui lòng nhập tên nhóm.`, 'error');
-
-            groupNameInputs[i].focus();
-
+    const groupCountInputs = [...document.querySelectorAll('.group-count')];
+    for (const [index, input] of groupNameInputs.entries()) {
+        if (!input.value.trim()) {
+            showToast(`Nhóm ${index + 1} chưa có tên! Vui lòng nhập tên nhóm.`, 'error');
+            input.focus();
             return;
-
         }
-
     }
+    const groupDetails = groupNameInputs.map((input, index) => ({
+        ...s.groupDetails?.[index],
+        name: input.value.trim(),
+        count: Number(groupCountInputs[index].value)
+    }));
+    const draft = { totalQuestions, examTime, lietCount, lietSeparateCount, lietPositions, groupDetails };
 
     showLoading('Đang lưu cấu hình...');
-
     try {
-
-        // Merge editable group names into groupDetails
-
-        // Preserve existing groups, apply new names/counts; add truly new groups
-
-        const existingDetails = s.groupDetails || [];
-
-        const groupDetails = groupNameInputs.map((inp, i) => {
-
-            const name = inp.value.trim();
-
-            const count = groupCounts[i] || 0;
-
-            // If existing group at this index: preserve its other props, update name+count
-
-            const existing = existingDetails[i];
-
-            return existing
-
-                ? { ...existing, name, count }
-
-                : { name, count };
-
-        });
-
-        const grading = readConfigGrading({ totalQuestions, examTime, lietCount, lietPositions, groupDetails }, s.grading);
+        getExamQuestionLayout(draft);
+        const grading = readConfigGrading(draft, s.grading);
+        const ref = db.collection('questionSets').doc(s.id || code);
+        if (useFixedPapers) {
+            const latest = await ref.get({ source: 'server' });
+            if (!latest.exists || latest.data().deletingFixedPapers === true || !ExamPapers.count(latest.data())) {
+                throw new Error('Hãy tạo ít nhất một đề trước khi dùng chế độ cố định.');
+            }
+            s.fixedPaperCount = ExamPapers.count(latest.data());
+        }
         const updateData = {
-
-            totalQuestions, examTime, passScore, passRequireLiet,
-
-            lietCount, lietPositions, lietQuestion: lietCount,
-
-            groupDetails, groups: groupDetails.length,
+            ...draft, passScore, passRequireLiet, lietQuestion: lietCount,
+            groups: groupDetails.length,
+            ...(useFixedPapers || s.fixedPapersEnabled === true ? { fixedPapersEnabled: useFixedPapers } : {}),
             ...(grading ? { grading } : {}),
-
             updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-
         };
-
-        await db.collection('questionSets').doc(s.id || code).update(updateData);
+        await ref.update(updateData);
         Object.assign(s, updateData);
-
         showToast('Lưu cấu hình thành công!', 'success');
-
-        backToQuestionSets(); loadQuestionSets();
-
-    } catch (e) { showToast('Lỗi: ' + e.message, 'error'); } finally { hideLoading(); }
-
+        backToQuestionSets();
+    } catch (error) {
+        showToast('Lỗi: ' + error.message, 'error');
+    } finally {
+        hideLoading();
+    }
 }
 
 // ==========================================
@@ -9392,13 +9837,11 @@ function showAddQuestionsPage(code) {
 
     
 
-    const lietCount = s.lietCount || s.lietQuestion || 0;
-
-    if (lietCount > 0) {
+    {
 
         const lietBtn = document.createElement('button');
 
-        lietBtn.type = 'button'; lietBtn.className = 'group-tab-btn'; lietBtn.textContent = '⚠ Câu liệt';
+        lietBtn.type = 'button'; lietBtn.className = 'group-tab-btn'; lietBtn.textContent = '⚠ Kho liệt riêng';
 
         lietBtn.onclick = function () {
 
@@ -10022,6 +10465,7 @@ async function saveAndClose() {
 
         }
 
+        _allQuestionsCache = null;
         showToast('Đã lưu câu hỏi thành công!', 'success');
 
         tempQuestions = [];
@@ -10054,115 +10498,145 @@ function backToQuestionSets() {
 
 // ==========================================
 
-let viewQPage = 1;
 
+let viewQPage = 1;
 const viewQPerPage = 5;
+const selectedViewQuestions = new Set();
+let questionListRequest = 0;
+let savingQuestionFlags = false;
+let editingViewQuestion = null;
+
+function updateViewLietSelection() {
+    const count = selectedViewQuestions.size;
+    document.getElementById('viewLietOptions').hidden = currentViewGroupFilter === -98;
+    document.getElementById('viewLietSelection').textContent = `Đã chọn ${count} câu`;
+    document.getElementById('markViewLiet').disabled = !count || savingQuestionFlags;
+    document.getElementById('unmarkViewLiet').disabled = !count || savingQuestionFlags;
+}
 
 async function showViewQuestionsPage(setCode) {
-
-    const s = allQuestionSets.find(x => x.code === setCode);
-
-    if (!s) return;
-
+    const set = allQuestionSets.find(item => item.code === setCode);
+    if (!set) return;
     currentViewSetCode = setCode;
-
     currentViewGroupFilter = -1;
-
+    viewQPage = 1;
+    selectedViewQuestions.clear();
     showPage('view_questions_page');
 
-    document.getElementById('viewQSetName').textContent = s.name;
-
+    document.getElementById('viewQSetName').textContent = set.name;
     document.getElementById('viewQSearch').value = '';
+    const tabs = document.getElementById('viewGroupTabsContainer');
+    tabs.replaceChildren();
 
-    
+    function createTab(label, value) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'group-tab-btn' + (value === -1 ? ' active' : '');
+        button.textContent = label;
+        button.addEventListener('click', () => {
+            if (currentViewGroupFilter !== value) selectedViewQuestions.clear();
+            currentViewGroupFilter = value;
+            tabs.querySelector('.active')?.classList.remove('active');
+            button.classList.add('active');
+            viewQPage = 1;
+            renderViewQuestions();
+        });
+        tabs.appendChild(button);
+    }
 
-    const tabContainer = document.getElementById('viewGroupTabsContainer');
-
-    tabContainer.innerHTML = '';
-
-    
-
-    const createBtn = (text, filterVal) => {
-
-        const btn = document.createElement('button');
-
-        btn.type = 'button'; btn.className = `group-tab-btn ${filterVal === -1 ? 'active' : ''}`;
-
-        btn.textContent = text;
-
-        btn.onclick = function() {
-
-            currentViewGroupFilter = filterVal;
-
-            tabContainer.querySelectorAll('.group-tab-btn').forEach(b => b.classList.remove('active'));
-
-            btn.classList.add('active');
-
-            viewQPage = 1; renderViewQuestions();
-
-        };
-
-        tabContainer.appendChild(btn);
-
-    };
-
-    
-
-    createBtn('Tất cả', -1);
-
-    (s.groupDetails || []).forEach((g, i) => createBtn(g.name, i));
-
-    if ((s.lietQuestion || s.lietCount || 0) > 0) createBtn('Câu liệt', -99);
-
-    
-
+    createTab('Tất cả', -1);
+    (set.groupDetails || []).forEach((group, index) => createTab(group.name, index));
+    createTab('Câu điểm liệt', -99);
+    createTab('Kho liệt riêng', -98);
     await loadQuestionsForSet(setCode);
-
 }
 
 async function loadQuestionsForSet(setCode) {
-
+    const request = ++questionListRequest;
     const container = document.getElementById('viewQuestionsListContainer');
-
     container.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-muted);">Đang tải câu hỏi...</div>';
-
+    const query = db.collection('questions').where('setCode', '==', setCode);
+    document.getElementById('viewQPagination')?.replaceChildren();
+    document.getElementById('viewQCount').textContent = '0';
+    allViewQuestions = [];
+    updateViewLietSelection();
     try {
-
-        // Thử cache trước (từ IndexedDB persistence hoặc RAM cache)
-        let snap;
+        let snapshot;
         try {
-            snap = await db.collection('questions').where('setCode', '==', setCode).orderBy('order', 'asc').get({ source: 'cache' });
-        } catch(_) {
-            snap = await db.collection('questions').where('setCode', '==', setCode).orderBy('order', 'asc').get();
+            snapshot = await query.get({ source: 'server' });
+        } catch (error) {
+            snapshot = await query.get({ source: 'cache' });
+            if (snapshot.empty) throw error;
         }
-        // Invalidate RAM cache khi load trực tiếp theo setCode
-        if (_allQuestionsCache) {
-            const docs = snap.docs.map(d => ({ docId: d.id, ...d.data() }));
-            _allQuestionsCache.bySet.set(setCode, docs);
-        }
-
-        allViewQuestions = snap.docs.map(d => ({ docId: d.id, ...d.data() }));
-
+        if (request !== questionListRequest || currentViewSetCode !== setCode) return;
+        allViewQuestions = snapshot.docs.map(doc => ({ ...doc.data(), docId: doc.id }))
+            .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || a.docId.localeCompare(b.docId));
         document.getElementById('viewQCount').textContent = allViewQuestions.length;
-
         renderViewQuestions();
-
-    } catch (_) {
-
-        try {
-
-            const snap = await db.collection('questions').where('setCode', '==', setCode).get();
-
-            allViewQuestions = snap.docs.map(d => ({ docId: d.id, ...d.data() })).sort((a, b) => (a.order || 0) - (b.order || 0));
-
-            document.getElementById('viewQCount').textContent = allViewQuestions.length;
-
-            renderViewQuestions();
-
-        } catch (e2) { container.innerHTML = `<div style="color:var(--danger)">Lỗi tải câu hỏi: ${escapeHtml(e2.message)}</div>`; }
-
+    } catch (error) {
+        if (request !== questionListRequest || currentViewSetCode !== setCode) return;
+        container.textContent = 'Lỗi tải câu hỏi: ' + error.message;
     }
+}
 
+function setViewQuestionSelection(index, checked) {
+    const question = allViewQuestions[index];
+    const groupIndex = question ? getQuestionGroupIndex(question) : null;
+    if (groupIndex === null || groupIndex < 0) return;
+    if (checked) selectedViewQuestions.add(question.docId);
+    else selectedViewQuestions.delete(question.docId);
+    updateViewLietSelection();
+}
+
+async function saveSelectedQuestionFlags(isLiet) {
+    if (!selectedViewQuestions.size || savingQuestionFlags) return;
+    const code = currentViewSetCode;
+    const selected = allViewQuestions.filter(question => selectedViewQuestions.has(question.docId));
+    const collection = db.collection('questions');
+    let saved = 0;
+    let skipped = 0;
+    savingQuestionFlags = true;
+    updateViewLietSelection();
+    showLoading('Đang lưu đánh dấu câu điểm liệt...');
+    try {
+        for (let i = 0; i < selected.length; i += 400) {
+            const questions = selected.slice(i, i + 400);
+            const refs = questions.map(question => collection.doc(question.docId));
+            const changed = await db.runTransaction(async transaction => {
+                const snapshots = await Promise.all(refs.map(ref => transaction.get(ref)));
+                const ids = [];
+                snapshots.forEach((snapshot, index) => {
+                    if (!snapshot.exists) return;
+                    const latest = snapshot.data();
+                    const groupIndex = getQuestionGroupIndex(latest);
+                    if (latest.setCode !== code || groupIndex === null || groupIndex < 0 ||
+                        groupIndex !== getQuestionGroupIndex(questions[index])) return;
+                    if (isLietQuestion(latest) !== isLiet) {
+                        transaction.update(refs[index], { isLiet, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
+                    }
+                    ids.push(snapshot.id);
+                });
+                return ids;
+            });
+            saved += changed.length;
+            skipped += questions.length - changed.length;
+            if (changed.length) _allQuestionsCache = null;
+            if (currentViewSetCode === code) {
+                const marked = new Set(changed);
+                allViewQuestions.forEach(question => { if (marked.has(question.docId)) question.isLiet = isLiet; });
+                questions.forEach(question => selectedViewQuestions.delete(question.docId));
+            }
+        }
+        const message = `Đã ${isLiet ? 'đánh dấu' : 'bỏ dấu'} ${saved} câu.`;
+        showToast(skipped ? `${message} ${skipped} câu đã thay đổi ở phiên khác.` : message, skipped ? 'warning' : 'success');
+    } catch (error) {
+        showToast(`Đã lưu ${saved} câu. Các câu chưa lưu vẫn được chọn để thử lại. ${error.message}`, 'error');
+    } finally {
+        if ((saved || skipped) && currentViewSetCode === code) await loadQuestionsForSet(code);
+        savingQuestionFlags = false;
+        if (currentViewSetCode === code) renderViewQuestions();
+        hideLoading();
+    }
 }
 
 function filterViewQuestions() { viewQPage = 1; renderViewQuestions(); }
@@ -10179,11 +10653,11 @@ function renderViewQuestions() {
 
     
 
+    updateViewLietSelection();
     let filtered = allViewQuestions.filter(q => {
-
-        if (currentViewGroupFilter === -99) return q.isLiet === true;
-
-        if (currentViewGroupFilter >= 0) return q.groupIndex === currentViewGroupFilter;
+        if (currentViewGroupFilter === -99) return isLietQuestion(q);
+        if (currentViewGroupFilter === -98) return isSeparateLietQuestion(q);
+        if (currentViewGroupFilter >= 0) return getQuestionGroupIndex(q) === currentViewGroupFilter;
 
         return true;
 
@@ -10199,6 +10673,7 @@ function renderViewQuestions() {
 
     if (!filtered.length) {
 
+        document.getElementById('viewQPagination')?.replaceChildren();
         container.innerHTML = `<div style="text-align:center;padding:40px;color:var(--text-muted);">Không có câu hỏi</div>`;
 
         return;
@@ -10221,7 +10696,14 @@ function renderViewQuestions() {
 
         const globalIdx = start + idx;
 
-        const gName = q.isLiet ? 'Câu liệt' : (s?.groupDetails?.[q.groupIndex]?.name || `Nhóm ${(q.groupIndex || 0) + 1}`);
+        const groupIndex = getQuestionGroupIndex(q);
+        const rowIndex = allViewQuestions.indexOf(q);
+        const flag = isLietQuestion(q);
+        const gName = isSeparateLietQuestion(q) ? 'Kho liệt riêng' : (s?.groupDetails?.[groupIndex]?.name || 'Chưa xếp nhóm');
+        const checkbox = groupIndex !== null && groupIndex >= 0
+            ? `<input class="question-liet-pick" type="checkbox" aria-label="Chọn câu ${globalIdx + 1}"
+                ${selectedViewQuestions.has(q.docId) ? 'checked' : ''} ${savingQuestionFlags ? 'disabled' : ''}
+                onclick="event.stopPropagation()" onchange="setViewQuestionSelection(${rowIndex}, this.checked)">` : '';
 
         const preview = safeText(q.content).length > 90 ? safeText(q.content).substring(0, 90) + '...' : safeText(q.content);
 
@@ -10231,13 +10713,16 @@ function renderViewQuestions() {
 
                 <div class="q-item-header" onclick="toggleQuestionItem(this)">
 
-                    <div class="q-item-num"><div class="q-num-badge">${globalIdx + 1}</div><div><div style="font-size:13px;font-weight:600;">${escapeHtml(preview)}</div><div style="font-size:11px;color:var(--text-muted);margin-top:2px;">${escapeHtml(gName)}</div></div></div>
+                    <div class="q-item-num">${checkbox}<div class="q-num-badge">${globalIdx + 1}</div><div>
+                        <div style="font-size:13px;font-weight:600;">${escapeHtml(preview)}</div>
+                        <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">${escapeHtml(gName)}${flag ? '<span class="question-liet-flag">⚠ Câu điểm liệt</span>' : ''}</div>
+                    </div></div>
 
                     <div style="display:flex;gap:6px;align-items:center;">
 
-                        <button class="btn btn-primary btn-sm" onclick="event.stopPropagation(); openEditQuestion('${q.docId}')">✎</button>
+                        <button class="btn btn-primary btn-sm" onclick="event.stopPropagation(); openEditQuestion(allViewQuestions[${rowIndex}].docId)" aria-label="Chỉnh sửa câu ${globalIdx + 1}">✎</button>
 
-                        <button class="btn btn-danger btn-sm" onclick="event.stopPropagation(); confirmDeleteQuestion('${q.docId}', ${globalIdx + 1})">🗑</button>
+                        <button class="btn btn-danger btn-sm" onclick="event.stopPropagation(); confirmDeleteQuestion(allViewQuestions[${rowIndex}].docId, ${globalIdx + 1})" aria-label="Xóa câu ${globalIdx + 1}">🗑</button>
 
                     </div>
 
@@ -10299,50 +10784,41 @@ function renderViewQuestions() {
 
 }
 
+
 function openEditQuestion(docId) {
-
-    const q = allViewQuestions.find(x => x.docId === docId);
-
-    if (!q) return;
-
-    const s = allQuestionSets.find(x => x.code === currentViewSetCode);
-
+    const question = allViewQuestions.find(item => item.docId === docId);
+    if (!question) return;
+    const set = allQuestionSets.find(item => item.code === currentViewSetCode);
+    editingViewQuestion = question;
     document.getElementById('editQDocId').value = docId;
+    document.getElementById('editQContent').value = question.content || '';
 
-    document.getElementById('editQContent').value = q.content || '';
+    for (let i = 0; i < 4; i++) {
+        const input = document.getElementById('editQAnswer' + (i + 1));
+        input.value = question.answers?.[i] || '';
+        autoResizeTextarea(input);
+    }
+    const currentAnswer = normalizeExamAnswer(question.correctAnswer, question.answers?.length || 0);
+    document.querySelectorAll('input[name="editCorrectAnswer"]').forEach(input => input.checked = Number(input.value) === currentAnswer);
+    document.getElementById('editQImageUrl').value = question.imageUrl || '';
+    updateEditAnswerHighlight();
+    updateEditImagePreview(question.imageUrl || '');
 
-    ['editQAnswer1', 'editQAnswer2', 'editQAnswer3', 'editQAnswer4'].forEach((id, i) => {
-
-        const el = document.getElementById(id); el.value = (q.answers || [])[i] || ''; autoResizeTextarea(el);
-
-    });
-
-    document.querySelectorAll('input[name="editCorrectAnswer"]').forEach(r => r.checked = parseInt(r.value, 10) === q.correctAnswer);
-
-    document.getElementById('editQImageUrl').value = q.imageUrl || '';
-
-    updateEditAnswerHighlight(); updateEditImagePreview(q.imageUrl || '');
-
-    
-
-    const sel = document.getElementById('editQGroupSelect');
-
-    sel.innerHTML = '';
-
-    (s?.groupDetails || []).forEach((g, i) => {
-
-        const opt = document.createElement('option'); opt.value = i; opt.textContent = `Nhóm ${i + 1}: ${g.name}`; sel.appendChild(opt);
-
-    });
-
-    const lietOpt = document.createElement('option'); lietOpt.value = -99; lietOpt.textContent = 'Câu liệt'; sel.appendChild(lietOpt);
-
-    sel.value = q.isLiet ? -99 : (q.groupIndex ?? 0);
-
-    
-
+    const select = document.getElementById('editQGroupSelect');
+    const groups = set?.groupDetails || [];
+    select.replaceChildren(...groups.map((group, index) => new Option(`Nhóm ${index + 1}: ${group.name}`, index)));
+    select.add(new Option('Kho câu liệt riêng', '-1'));
+    select.value = isSeparateLietQuestion(question) ? '-1' : String(getQuestionGroupIndex(question) ?? 0);
+    document.getElementById('editQIsLiet').checked = isLietQuestion(question);
+    syncEditQuestionLiet();
     document.getElementById('editQuestionModal').classList.add('show');
+}
 
+function syncEditQuestionLiet() {
+    const inSeparatePool = document.getElementById('editQGroupSelect').value === '-1';
+    const checkbox = document.getElementById('editQIsLiet');
+    checkbox.disabled = inSeparatePool;
+    if (inSeparatePool) checkbox.checked = true;
 }
 
 function updateEditAnswerHighlight() {
@@ -10375,58 +10851,59 @@ function updateEditImagePreview(url) {
 
 }
 
-async function saveEditedQuestion() {
 
-    const docId = document.getElementById('editQDocId').value;
+async function saveEditedQuestion() {
+    const original = editingViewQuestion;
+    const code = currentViewSetCode;
+    const set = allQuestionSets.find(item => item.code === code);
+    const button = document.getElementById('saveEditQuestion');
+    if (!original || !set || button.disabled) return;
 
     const content = document.getElementById('editQContent').value.trim();
-
-    const a1 = document.getElementById('editQAnswer1').value.trim(), a2 = document.getElementById('editQAnswer2').value.trim(), a3 = document.getElementById('editQAnswer3').value.trim(), a4 = document.getElementById('editQAnswer4').value.trim();
-
-    const correctRadio = document.querySelector('input[name="editCorrectAnswer"]:checked');
-
-    const correct = correctRadio ? parseInt(correctRadio.value, 10) : 0;
-
-    const imageUrl = document.getElementById('editQImageUrl').value.trim() || null;
-
-    
-
+    const choices = Array.from({ length: 4 }, (_, index) => document.getElementById('editQAnswer' + (index + 1)).value.trim());
+    const correct = Number(document.querySelector('input[name="editCorrectAnswer"]:checked')?.value);
+    const selectedGroup = document.getElementById('editQGroupSelect').value;
+    const groupIndex = Number(selectedGroup);
     if (!content) return showToast('Nhập nội dung câu hỏi!', 'error');
+    if (!choices[0] || !choices[1]) return showToast('Cần ít nhất 2 đáp án!', 'error');
+    if (!choices[correct - 1]) return showToast('Chọn một đáp án đúng có nội dung!', 'error');
+    if (selectedGroup === '' || !Number.isInteger(groupIndex) || groupIndex < -1 || groupIndex >= (set.groupDetails?.length || 0)) {
+        return showToast('Hãy chọn nhóm chứa câu hỏi.', 'error');
+    }
+    const answers = choices.filter(Boolean);
+    const correctAnswer = choices.slice(0, correct).filter(Boolean).length;
+    const imageUrl = document.getElementById('editQImageUrl').value.trim() || null;
+    const isLiet = groupIndex === -1 || document.getElementById('editQIsLiet').checked;
+    const changes = { content, answers, correctAnswer, imageUrl, groupIndex, isLiet };
 
-    if (!a1 || !a2) return showToast('Cần ít nhất 2 đáp án!', 'error');
-
-    if (!correct) return showToast('Chọn đáp án đúng!', 'error');
-
-    
-
-    const answers = [a1, a2, a3, a4].filter(Boolean);
-
-    const groupSelVal = parseInt(document.getElementById('editQGroupSelect').value, 10);
-
-    const newIsLiet = groupSelVal === -99;
-
-    const newGroupIndex = newIsLiet ? -1 : groupSelVal;
-
-    
-
+    button.disabled = true;
     showLoading('Đang lưu...');
-
     try {
-
-        await db.collection('questions').doc(docId).update({
-
-            content, answers, correctAnswer: correct, imageUrl, groupIndex: newGroupIndex, isLiet: newIsLiet, updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-
+        const ref = db.collection('questions').doc(original.docId);
+        await db.runTransaction(async transaction => {
+            const snapshot = await transaction.get(ref);
+            const current = snapshot.data();
+            const before = original.updatedAt;
+            const after = current?.updatedAt;
+            if (!snapshot.exists || current.setCode !== code ||
+                (before?.toMillis?.() ?? before) !== (after?.toMillis?.() ?? after)) {
+                throw new Error('Câu hỏi đã thay đổi. Hãy mở lại danh sách và sửa trên bản mới nhất.');
+            }
+            transaction.update(ref, { ...changes, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
         });
-
-        const idx = allViewQuestions.findIndex(x => x.docId === docId);
-
-        if (idx > -1) Object.assign(allViewQuestions[idx], { content, answers, correctAnswer: correct, imageUrl, groupIndex: newGroupIndex, isLiet: newIsLiet });
-
-        closeModal('editQuestionModal'); renderViewQuestions(); showToast('Đã cập nhật câu hỏi!', 'success');
-
-    } catch (e) { showToast('Lỗi: ' + e.message, 'error'); } finally { hideLoading(); }
-
+        _allQuestionsCache = null;
+        if (currentViewSetCode === code) {
+            if (groupIndex === -1) selectedViewQuestions.delete(original.docId);
+            closeModal('editQuestionModal');
+            await loadQuestionsForSet(code);
+        }
+        showToast('Đã cập nhật câu hỏi!', 'success');
+    } catch (error) {
+        showToast('Lỗi: ' + error.message, 'error');
+    } finally {
+        button.disabled = false;
+        hideLoading();
+    }
 }
 
 async function confirmDeleteQuestion(docId, num) {
@@ -10441,6 +10918,8 @@ async function confirmDeleteQuestion(docId, num) {
 
         await db.collection('questions').doc(docId).delete();
 
+        _allQuestionsCache = null;
+        selectedViewQuestions.delete(docId);
         allViewQuestions = allViewQuestions.filter(x => x.docId !== docId);
 
         renderViewQuestions(); showToast('Đã xóa câu hỏi!', 'success');
@@ -12348,7 +12827,7 @@ async function backupSystem() {
 
     try {
 
-        const backup = { timestamp: new Date().toISOString(), students: [], questionSets: [], questions: [], examResults: [] };
+        const backup = { timestamp: new Date().toISOString(), students: [], questionSets: [], questions: [], examResults: [], fixedPapers: Object.create(null) };
 
         // Tải song song để tối ưu tốc độ; giới hạn examResults 1000 (đủ cho backup gần đây)
         const [studentsSnap, setsSnap, questionsSnap, resultsSnap] = await Promise.all([
@@ -12361,6 +12840,15 @@ async function backupSystem() {
         setsSnap.forEach(d => backup.questionSets.push({ id: d.id, ...d.data() }));
         questionsSnap.forEach(d => backup.questions.push({ id: d.id, ...d.data() }));
         resultsSnap.forEach(d => backup.examResults.push({ id: d.id, ...d.data() }));
+        for (const document of setsSnap.docs) {
+            const data = document.data();
+            if (!ExamPapers.count(data) || data.deletingFixedPapers === true) continue;
+            const papers = await document.ref.collection(ExamPapers.collectionName).get({ source: 'server' });
+            const count = ExamPapers.count(data);
+            backup.fixedPapers[document.id] = papers.docs.filter(paper =>
+                (paper.data().type === 'generation' ? paper.data().last : paper.data().number) <= count
+            ).map(paper => ({ id: paper.id, ...paper.data() }));
+        }
 
         
 
@@ -12401,6 +12889,10 @@ async function confirmDeleteAllData() {
         for (const name of collections) {
 
             const snap = await db.collection(name).get();
+            if (name === 'questionSets') {
+                for (const set of snap.docs) await deleteSetWithFixedPapers(set.ref);
+                continue;
+            }
 
             for (let i = 0; i < snap.docs.length; i += 500) {
 
@@ -13031,6 +13523,53 @@ function exportResults() {
 
 // Import system backup JSON
 
+async function restoreFixedPaperRecords(ref, records, count) {
+    if (!Array.isArray(records) || !count) return 0;
+    const byId = new Map(records.map(record => [record.id, record]));
+    if (byId.size !== records.length) throw new Error('Bản sao lưu chứa mã đề cố định bị trùng.');
+    for (let number = 1; number <= count; number++) {
+        const paper = byId.get(String(number));
+        if (paper?.type !== 'paper' || paper.number !== number || !Number.isSafeInteger(paper.partCount) ||
+            paper.partCount < 1 || paper.partCount > ExamPapers.maxCreateCount ||
+            Array.from({ length: paper.partCount - 1 }, (_, index) => byId.get(`${number}-${index + 1}`))
+                .some((part, index) => part?.type !== 'part' || part.number !== number || part.index !== index + 1)) {
+            throw new Error(`Bản sao lưu thiếu dữ liệu của ${ExamPapers.label(number)}.`);
+        }
+    }
+    const collection = ref.collection(ExamPapers.collectionName);
+    const existing = await collection.get({ source: 'server' });
+    const current = new Map(existing.docs.map(doc => [doc.id, doc.data()]));
+    const sortKeys = (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value;
+    const missing = [];
+    for (const { id, ...data } of records) {
+        if (typeof id !== 'string' || !/^(?:[1-9]\d*(?:-[1-9]\d*)?|generation-[A-Za-z0-9]+)$/.test(id)) {
+            throw new Error('Bản sao lưu chứa mã đề cố định không hợp lệ.');
+        }
+        if (!current.has(id)) missing.push({ id, data });
+        else if (JSON.stringify(current.get(id), sortKeys) !== JSON.stringify(data, sortKeys)) {
+            throw new Error('Đề cố định cùng số đã có nội dung khác. Hãy giữ bản đang sử dụng.');
+        }
+    }
+    let batch = db.batch();
+    let writes = 0;
+    let bytes = 0;
+    const encoder = new TextEncoder();
+    for (const { id, data } of missing) {
+        const size = encoder.encode(JSON.stringify(data)).length + 1280;
+        if (writes === 400 || bytes + size > 8 * 1024 * 1024) {
+            await batch.commit();
+            batch = db.batch();
+            bytes = writes = 0;
+        }
+        batch.set(collection.doc(id), data);
+        writes++;
+        bytes += size;
+    }
+    if (writes) await batch.commit();
+    return count;
+}
+
 function importSystemBackup() {
 
     const input = document.createElement('input');
@@ -13080,21 +13619,20 @@ function importSystemBackup() {
             // Import questionSets
 
             if (backup.questionSets?.length) {
-
-                for (let i = 0; i < backup.questionSets.length; i += 500) {
-
-                    const batch = db.batch();
-
-                    backup.questionSets.slice(i, i+500).forEach(s => {
-
-                        const { id, ...data } = s;
-
-                        batch.set(db.collection('questionSets').doc(id || data.code), data);
-
+                for (const saved of backup.questionSets) {
+                    const { id, fixedPaperCount, fixedPapersEnabled, deletingFixedPapers, ...data } = saved;
+                    const setId = id || data.code;
+                    const ref = db.collection('questionSets').doc(setId);
+                    const backupCount = deletingFixedPapers === true ? 0 : ExamPapers.count({ fixedPaperCount });
+                    const restoredCount = await restoreFixedPaperRecords(ref, backup.fixedPapers?.[setId], backupCount);
+                    await db.runTransaction(async transaction => {
+                        const current = await transaction.get(ref);
+                        const latest = current.data() || {};
+                        if (latest.deletingFixedPapers === true) throw new Error('Bộ đề đang được xóa.');
+                        const count = Math.max(restoredCount, ExamPapers.count(latest));
+                        const mode = restoredCount ? fixedPapersEnabled === true : latest.fixedPapersEnabled === true;
+                        transaction.set(ref, { ...data, ...(count ? { fixedPaperCount: count, fixedPapersEnabled: mode } : {}) });
                     });
-
-                    await batch.commit();
-
                 }
 
             }
