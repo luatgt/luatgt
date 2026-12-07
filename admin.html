@@ -3933,9 +3933,11 @@ D. Đáp án D
 
         <h2>📊 Kết quả thi</h2>
 
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
 
           <button class="btn btn-info" onclick="exportResults()">📊 Xuất Excel</button>
+
+          <button type="button" class="btn btn-secondary" onclick="printExamResults()">🖨 In kết quả thi</button>
 
         </div>
 
@@ -3953,9 +3955,10 @@ D. Đáp án D
 
             <div class="toolbar-filters" style="flex-wrap:wrap;gap:8px;align-items:center;">
 
-              <input type="text" id="resultSearchStudent" placeholder="🔍 Tìm mã HV, họ tên..."
+              <input type="text" id="resultSearchStudent" placeholder="🔍 Tìm mã HV, họ tên, đơn vị…"
+                     aria-label="Tìm theo mã học viên, họ tên hoặc đơn vị"
 
-                     oninput="debounceResultFilter()" style="min-width:180px;">
+                     oninput="debounceResultFilter()" style="width:min(245px, 100%);">
 
               <!-- ★ THÊM MỚI: Lọc theo học viên cụ thể -->
 
@@ -4196,6 +4199,8 @@ D. Đáp án D
                 <th style="width:120px">Mã HV</th>
 
                 <th style="width:180px">Họ và tên</th>
+
+                <th style="width:150px">Đơn vị</th>
 
                 <th style="width:150px">Đề thi</th>
 
@@ -7058,8 +7063,10 @@ function refreshExamResultViews() {
     const directory = studentIndex();
     for (const result of allResults) {
         const key = resultStudentCode(result);
-        result.studentCode = directory.get(key)?.code || key;
-        result.studentName = directory.get(key)?.name || result.studentName || key || '—';
+        const student = directory.get(key);
+        result.studentCode = student?.code || key;
+        result.studentName = student?.name || result.studentName || key || '—';
+        result.displayUnit = safeText(result.studentUnit).trim() || safeText(student?.unit).trim();
     }
     loadStats();
     refreshTodayExams();
@@ -8261,93 +8268,20 @@ function exportToExcel() {
 
 }
 
-let cleanupStudentPrint = null;
+let cleanupAdminPrint = null;
 
-function printTable() {
-    cleanupStudentPrint?.();
-    clearTimeout(filterTimeout);
-    applyFilters(true);
-
-    const now = new Date();
-
-    const ngay = `Hà Nội, ngày ${String(now.getDate()).padStart(2,'0')} tháng ${String(now.getMonth() + 1).padStart(2,'0')} năm ${now.getFullYear()}`;
-
-    const fc = document.getElementById('filterCourse')?.value || '';
-
-    const q  = document.getElementById('searchAll')?.value.trim() || '';
-
-    const fs = document.getElementById('filterStatus')?.value || '';
-
-    const fo = document.getElementById('filterObject')?.value || '';
-
-    const statusLabel = fs === 'active' ? 'Hoạt động' : fs === 'locked' ? 'Đã khóa' : '';
-    const nameParts = [q, fc, fo, statusLabel]
+function adminPrintFileTitle(baseTitle, filters) {
+    const nameParts = filters
         .map(value => value.replace(/[<>:"/\\|?*\x00-\x1F]+/g, ' ')
             .replace(/\s+/g, ' ').replace(/^[ .]+|[ .]+$/g, ''))
         .filter(Boolean);
-    const fileTitle = ['DSHV', ...nameParts].join(' - ');
+    return [baseTitle, ...nameParts].join(' - ');
+}
 
-    const title = fc ? `DANH SÁCH HỌC VIÊN – ${fc.toUpperCase()}` : 'DANH SÁCH HỌC VIÊN';
-
-    let info = '';
-
-    if (!q && !fs && !fo && !fc) {
-
-        info = `Tổng: ${filteredStudents.length} học viên`;
-
-    } else {
-
-        const parts = [];
-
-        if (fc) parts.push('Khóa: ' + fc);
-
-        if (statusLabel) parts.push(statusLabel);
-
-        if (fo) parts.push('Đối tượng: ' + fo);
-
-        if (q)  parts.push('Tìm kiếm: "' + q + '"');
-
-        info = parts.join(' · ') + ` · ${filteredStudents.length} kết quả`;
-
-    }
-
-    const e = t => {
-
-        const d = document.createElement('div');
-
-        d.textContent = t || '';
-
-        return d.innerHTML;
-
-    };
-
-    const rows = filteredStudents.map((s, i) => `
-
-        <tr class="${i % 2 === 1 ? 'alt' : ''}">
-
-            <td class="c">${i + 1}</td>
-
-            <td class="c"><b>${e(s.code)}</b></td>
-
-            <td class="l">${e(s.name)}</td>
-
-            <td class="l sm">${e(s.unit || '—')}</td>
-
-            <td class="c">${formatDate(s.dob) || '—'}</td>
-
-            <td class="c">${e(s.object || '—')}</td>
-
-            <td class="c">${e(s.course || '—')}</td>
-
-        </tr>`).join('');
-
-    const loginUrl = new URL('index.html', window.location.href).href;
-    const qrCanvas = document.createElement('canvas');
-    const qrImage = window.QRCodeLib?.renderToCanvas(qrCanvas, loginUrl, 240)
-        ? `<img src="${qrCanvas.toDataURL('image/png')}" width="70" height="70" alt="QR đăng nhập">`
-        : '';
-
-    // ✅ FIX 1: Tách HTML ra biến riêng, không dùng document.write()
+function printAdminReport({ fileTitle, title, info, table, footer = '', orientation = 'portrait' }) {
+    cleanupAdminPrint?.();
+    const [year, month, day] = roomDateTimeInputValue(Date.now()).slice(0, 10).split('-');
+    const ngay = `Hà Nội, ngày ${day} tháng ${month} năm ${year}`;
 
     const htmlContent = `<!DOCTYPE html>
 
@@ -8357,7 +8291,7 @@ function printTable() {
 
 <meta charset="UTF-8">
 
-<title>${e(fileTitle)}</title>
+<title>${escapeHtml(fileTitle)}</title>
 
 <style>
 
@@ -8365,7 +8299,7 @@ function printTable() {
 
     @page { 
 
-        size: A4 portrait; 
+        size: A4 ${orientation};
 
         margin-top: 1.5cm; margin-bottom: 1.8cm; 
 
@@ -8399,7 +8333,7 @@ function printTable() {
 
     .doc-title { text-align: center; font-size: 13pt; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; margin: 4px 0 2px; }
 
-    .doc-info  { text-align: center; font-size: 9.5pt; color: #444; margin: 0 0 6px; }
+    .doc-info  { text-align: center; font-size: 9.5pt; color: #444; margin: 0 0 6px; overflow-wrap: anywhere; }
 
     table { width: 100%; border-collapse: collapse; font-size: 9pt; page-break-inside: auto; }
 
@@ -8479,6 +8413,10 @@ function printTable() {
 
     .qr-label { font-size: 8pt; color: #555; font-style: italic; }
 
+    .exam-report { table-layout: fixed; font-size: 10pt; }
+    .exam-report td { overflow-wrap: anywhere; }
+    .exam-report-note { margin-top: 8px; font-size: 9pt; break-inside: avoid; }
+
     @media print {
 
         html, body { height: auto !important; margin: 0 !important; padding: 0 !important; }
@@ -8519,11 +8457,120 @@ function printTable() {
 
 <div class="date">${ngay}</div>
 
-<div class="doc-title">${e(title)}</div>
+<div class="doc-title">${escapeHtml(title)}</div>
 
-<div class="doc-info">${e(info)}</div>
+<div class="doc-info">${escapeHtml(info)}</div>
 
-<table>
+${table}
+
+${footer}
+
+</body>
+
+</html>`;
+
+    const iframe = document.createElement('iframe');
+    iframe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;border:0;visibility:hidden;';
+    iframe.srcdoc = htmlContent;
+
+    let originalTitle;
+    function cleanup() {
+        if (cleanupAdminPrint !== cleanup) return;
+        cleanupAdminPrint = null;
+        clearTimeout(cleanupTimer);
+        window.removeEventListener('afterprint', afterPrint);
+        if (originalTitle !== undefined && document.title === fileTitle) document.title = originalTitle;
+        iframe.remove();
+    }
+    function afterPrint() {
+        setTimeout(cleanup, 0);
+    }
+
+    cleanupAdminPrint = cleanup;
+    const cleanupTimer = setTimeout(cleanup, 120000);
+    iframe.addEventListener('load', () => {
+        const printWindow = iframe.contentWindow;
+        printWindow.addEventListener('afterprint', afterPrint, { once: true });
+        window.addEventListener('afterprint', afterPrint, { once: true });
+        originalTitle = document.title;
+        // Chromium đề xuất tên PDF từ tiêu đề tab đã mở hộp thoại in.
+        document.title = fileTitle;
+        try {
+            printWindow.print();
+        } catch (error) {
+            cleanup();
+            throw error;
+        }
+    }, { once: true });
+    document.body.appendChild(iframe);
+}
+
+function printTable() {
+    clearTimeout(filterTimeout);
+    applyFilters(true);
+
+    const fc = document.getElementById('filterCourse')?.value || '';
+
+    const q  = document.getElementById('searchAll')?.value.trim() || '';
+
+    const fs = document.getElementById('filterStatus')?.value || '';
+
+    const fo = document.getElementById('filterObject')?.value || '';
+
+    const statusLabel = fs === 'active' ? 'Hoạt động' : fs === 'locked' ? 'Đã khóa' : '';
+    const fileTitle = adminPrintFileTitle('DSHV', [q, fc, fo, statusLabel]);
+
+    const title = fc ? `DANH SÁCH HỌC VIÊN – ${fc.toUpperCase()}` : 'DANH SÁCH HỌC VIÊN';
+
+    let info = '';
+
+    if (!q && !fs && !fo && !fc) {
+
+        info = `Tổng: ${filteredStudents.length} học viên`;
+
+    } else {
+
+        const parts = [];
+
+        if (fc) parts.push('Khóa: ' + fc);
+
+        if (statusLabel) parts.push(statusLabel);
+
+        if (fo) parts.push('Đối tượng: ' + fo);
+
+        if (q)  parts.push('Tìm kiếm: "' + q + '"');
+
+        info = parts.join(' · ') + ` · ${filteredStudents.length} kết quả`;
+
+    }
+
+    const rows = filteredStudents.map((s, i) => `
+
+        <tr class="${i % 2 === 1 ? 'alt' : ''}">
+
+            <td class="c">${i + 1}</td>
+
+            <td class="c"><b>${escapeHtml(s.code)}</b></td>
+
+            <td class="l">${escapeHtml(s.name)}</td>
+
+            <td class="l sm">${escapeHtml(s.unit || '—')}</td>
+
+            <td class="c">${formatDate(s.dob) || '—'}</td>
+
+            <td class="c">${escapeHtml(s.object || '—')}</td>
+
+            <td class="c">${escapeHtml(s.course || '—')}</td>
+
+        </tr>`).join('');
+
+    const loginUrl = new URL('index.html', window.location.href).href;
+    const qrCanvas = document.createElement('canvas');
+    const qrImage = window.QRCodeLib?.renderToCanvas(qrCanvas, loginUrl, 240)
+        ? `<img src="${qrCanvas.toDataURL('image/png')}" width="70" height="70" alt="QR đăng nhập">`
+        : '';
+
+    const table = `<table>
 
     <colgroup>
 
@@ -8557,9 +8604,8 @@ function printTable() {
 
     <tbody>${rows}</tbody>
 
-</table>
-
-<div class="ghi-chu">
+</table>`;
+    const footer = `<div class="ghi-chu">
 
     <div class="ghi-chu-title">Ghi chú:</div>
 
@@ -8573,48 +8619,10 @@ function printTable() {
 
     ${qrImage}
 
-    <div class="qr-label">Truy cập hệ thống qua địa chỉ ${e(loginUrl)}</div>
+    <div class="qr-label">Truy cập hệ thống qua địa chỉ ${escapeHtml(loginUrl)}</div>
 
-</div>
-
-</body>
-
-</html>`;
-
-    const iframe = document.createElement('iframe');
-    iframe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;border:0;visibility:hidden;';
-    iframe.srcdoc = htmlContent;
-
-    let originalTitle;
-    function cleanup() {
-        if (cleanupStudentPrint !== cleanup) return;
-        cleanupStudentPrint = null;
-        clearTimeout(cleanupTimer);
-        window.removeEventListener('afterprint', afterPrint);
-        if (originalTitle !== undefined && document.title === fileTitle) document.title = originalTitle;
-        iframe.remove();
-    }
-    function afterPrint() {
-        setTimeout(cleanup, 0);
-    }
-
-    cleanupStudentPrint = cleanup;
-    const cleanupTimer = setTimeout(cleanup, 120000);
-    iframe.addEventListener('load', () => {
-        const printWindow = iframe.contentWindow;
-        printWindow.addEventListener('afterprint', afterPrint, { once: true });
-        window.addEventListener('afterprint', afterPrint, { once: true });
-        originalTitle = document.title;
-        // Chromium đề xuất tên PDF từ tiêu đề tab đã mở hộp thoại in.
-        document.title = fileTitle;
-        try {
-            printWindow.print();
-        } catch (error) {
-            cleanup();
-            throw error;
-        }
-    }, { once: true });
-    document.body.appendChild(iframe);
+</div>`;
+    printAdminReport({ fileTitle, title, info, table, footer });
 }
 
 // ==========================================
@@ -10943,6 +10951,7 @@ function debounceResultFilter() {
 }
 
 function applyResultFilters(preservePage = false) {
+    clearTimeout(resultFilterTimeout);
     const search = roomSearchText(document.getElementById('resultSearchStudent')?.value);
     const setFilter = document.getElementById('resultFilterSet')?.value || '';
     const studentFilter = document.getElementById('resultFilterByStudent')?.value || '';
@@ -10968,8 +10977,8 @@ function applyResultFilters(preservePage = false) {
     }
 
     filteredResults = examResultsReady ? allResults.filter(result => {
-        if (search && !roomSearchText(result.studentCode).includes(search) &&
-            !roomSearchText(result.studentName).includes(search)) return false;
+        if (search && ![result.studentCode, result.studentName, result.displayUnit]
+            .some(value => roomSearchText(value).includes(search))) return false;
         if (studentFilter && result.studentCode !== studentFilter) return false;
         if (setFilter && (result.setName || result.setCode) !== setFilter) return false;
         if (statusFilter === 'pass' && result.passed !== true) return false;
@@ -10982,6 +10991,90 @@ function applyResultFilters(preservePage = false) {
     resultCurrentPage = preservePage === true ? Math.min(resultCurrentPage, Math.max(1, Math.ceil(filteredResults.length / 5))) : 1;
     updateResultStats();
     renderResultsTable();
+}
+
+function summarizeResultsByStudent(results) {
+    const students = new Map();
+    // Danh sách đã lọc giữ thứ tự mới nhất trước của dữ liệu kết quả thi.
+    for (const result of results) {
+        const code = resultStudentCode(result).trim();
+        const key = code ? `student:${code}` : `result:${result.id}`;
+        if (!students.has(key)) {
+            students.set(key, {
+                code,
+                name: result.studentName,
+                unit: result.displayUnit,
+                passed: result.passed === true,
+                attempts: 0,
+                pointsSum: 0,
+                pointsCount: 0
+            });
+        }
+        const student = students.get(key);
+        student.attempts++;
+        const points = getDashboardExamPoints(result);
+        if (points !== null) {
+            student.pointsSum += points;
+            student.pointsCount++;
+        }
+    }
+    return [...students.values()].sort((a, b) => compareStudentCodes(a.code, b.code));
+}
+
+function printExamResults() {
+    applyResultFilters(true);
+    if (!examResultsReady) return showToast(examResultsError || 'Đang tải kết quả thi…', 'warning');
+    if (!filteredResults.length) return showToast('Không có kết quả phù hợp để in.', 'warning');
+
+    const students = summarizeResultsByStudent(filteredResults);
+    const rows = students.map((student, i) => `
+        <tr class="${i % 2 ? 'alt' : ''}">
+            <td class="c">${i + 1}</td>
+            <td class="c"><b>${escapeHtml(student.code || '—')}</b></td>
+            <td class="l">${escapeHtml(student.name || '—')}</td>
+            <td class="l">${escapeHtml(student.unit || '—')}</td>
+            <td class="c">${student.attempts}</td>
+            <td class="c">${student.passed ? 'Đạt' : 'Không đạt'}</td>
+            <td class="c">${student.pointsCount ? formatExamPoints(student.pointsSum / student.pointsCount) : '—'}</td>
+            <td class="l">${student.code ? '' : 'Thiếu mã học viên'}</td>
+        </tr>`).join('');
+
+    const search = document.getElementById('resultSearchStudent').value.trim();
+    const selectedLabel = id => {
+        const select = document.getElementById(id);
+        return select.value ? select.selectedOptions[0]?.textContent || '' : '';
+    };
+    const studentLabel = selectedLabel('resultFilterByStudent');
+    const setLabel = selectedLabel('resultFilterSet');
+    const statusLabel = selectedLabel('resultFilterStatus');
+    const range = document.getElementById('resultDateRange').value;
+    const from = document.getElementById('resultDateFrom').value;
+    const to = document.getElementById('resultDateTo').value;
+    const dateLabel = range === 'custom'
+        ? [from && `Từ ${from}`, to && `${from ? 'đến' : 'Đến'} ${to}`].filter(Boolean).join(' ')
+        : range === 'all' ? '' : selectedLabel('resultDateRange');
+    const info = [search && `Tìm “${search}”`, studentLabel, setLabel && `Bộ đề ${setLabel}`,
+        statusLabel && `Kết quả ${statusLabel.toLowerCase()}`, dateLabel,
+        `${students.length} học viên`, `${filteredResults.length} lượt thi`].filter(Boolean).join(' · ');
+
+    printAdminReport({
+        fileTitle: adminPrintFileTitle('KQTHI', [search]),
+        title: 'TỔNG HỢP KẾT QUẢ THI',
+        info,
+        orientation: 'landscape',
+        table: `<table class="exam-report">
+            <colgroup>
+                <col style="width:5%"><col style="width:11%"><col style="width:21%"><col style="width:18%">
+                <col style="width:9%"><col style="width:12%"><col style="width:10%"><col style="width:14%">
+            </colgroup>
+            <thead><tr>
+                <th>STT</th><th>MÃ HỌC VIÊN</th><th>HỌ VÀ TÊN</th><th>ĐƠN VỊ</th>
+                <th>SỐ LƯỢT THI</th><th>KẾT QUẢ</th><th>ĐIỂM TRUNG BÌNH</th><th>GHI CHÚ</th>
+            </tr></thead>
+            <tbody>${rows}</tbody>
+        </table>`,
+        footer: '<div class="exam-report-note">Kết quả lấy theo lượt thi gần nhất trong phạm vi lọc. Điểm trung bình trên thang 10, tính từ các lượt có điểm hợp lệ.</div>'
+    });
 }
 
 function updateResultStats() {
@@ -11024,7 +11117,7 @@ function renderResultsTable() {
     if (!page.length) {
 
         const message = examResultsError || (examResultsReady ? 'Không có kết quả phù hợp' : 'Đang tải kết quả thi…');
-        tb.innerHTML = `<tr><td colspan="12" style="text-align:center;color:var(--text-muted)">${escapeHtml(message)}</td></tr>`;
+        tb.innerHTML = `<tr><td colspan="13" style="text-align:center;color:var(--text-muted)">${escapeHtml(message)}</td></tr>`;
 
         document.getElementById('resultsPagination').innerHTML = '';
 
@@ -11051,6 +11144,8 @@ function renderResultsTable() {
                 <td><b style="cursor:pointer;color:var(--accent)" onclick="showStudentProfile('${escapeHtml(r.studentCode)}')">${escapeHtml(r.studentCode || '')}</b></td>
 
                 <td style="text-align:left">${escapeHtml(r.studentName)}</td>
+
+                <td style="text-align:left">${escapeHtml(r.displayUnit || '—')}</td>
 
                 <td>${escapeHtml(r.setName || r.setCode || '')}</td>
 
@@ -13469,6 +13564,7 @@ function loadAllExamResults() {
 
 function exportResults() {
 
+    applyResultFilters(true);
     if (!filteredResults.length) return showToast('Không có kết quả phù hợp để xuất!', 'warning');
 
     const data = [['STT','Thời gian','Mã HV','Họ tên','Đề thi','Số đúng','Tổng câu','Điểm','Liệt','Kết quả','Lần thứ','Thời lượng làm bài','Điểm quy tắc (/10)']];
