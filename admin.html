@@ -7025,6 +7025,7 @@ async function refreshActualQuestionCounts() {
 
 let rtAllExamUnsub = null;
 let examResultsReady = false;
+let studentDirectoryReady = false;
 let examResultsError = '';
 let examResultsVersion = 0;
 let liveFeedItems = [];
@@ -7068,7 +7069,7 @@ function refreshExamResultViews() {
         const student = directory.get(key);
         result.studentCode = student?.code || key;
         result.studentName = student?.name || result.studentName || key || '—';
-        result.displayUnit = safeText(result.studentUnit).trim() || safeText(student?.unit).trim();
+        result.displayUnit = safeText(student?.unit).trim() || safeText(result.studentUnit).trim();
     }
     loadStats();
     refreshTodayExams();
@@ -7151,6 +7152,7 @@ function refreshTodayExams() {
 
 function startRealtimeStudents() {
     if (rtStudentUnsub) rtStudentUnsub();
+    studentDirectoryReady = false;
     let renderTimer = null;
     rtStudentUnsub = db.collection('students').onSnapshot({ includeMetadataChanges: true }, snapshot => {
         if (snapshot.metadata?.fromCache) return;
@@ -7158,6 +7160,7 @@ function startRealtimeStudents() {
             const data = doc.data();
             return { ...data, id: doc.id, code: data.code || doc.id, status: data.status || 'active' };
         });
+        studentDirectoryReady = true;
         clearTimeout(renderTimer);
         renderTimer = setTimeout(() => {
             loadDashboard();
@@ -10969,6 +10972,9 @@ function applyResultFilters(preservePage = false) {
     const search = roomSearchText(document.getElementById('resultSearchStudent')?.value);
     const setFilter = document.getElementById('resultFilterSet')?.value || '';
     const studentFilter = document.getElementById('resultFilterByStudent')?.value || '';
+    const unitStudents = search ? allStudents.filter(student =>
+        (!studentFilter || student.code === studentFilter) && roomSearchText(student.unit).includes(search)
+    ) : [];
     const statusFilter = document.getElementById('resultFilterStatus')?.value || '';
     const dateRange = document.getElementById('resultDateRange')?.value || 'all';
     const day = roomDateTimeInputValue(Date.now()).slice(0, 10);
@@ -11004,56 +11010,56 @@ function applyResultFilters(preservePage = false) {
 
     resultCurrentPage = preservePage === true ? Math.min(resultCurrentPage, Math.max(1, Math.ceil(filteredResults.length / 5))) : 1;
     updateResultStats();
-    renderResultsTable();
+    renderResultsTable(studentDirectoryReady ? unitStudents.length : 0);
+    return unitStudents;
 }
 
-function summarizeResultsByStudent(results) {
+function summarizeResultsByStudent(results, unitStudents) {
     const students = new Map();
-    // Danh sách đã lọc giữ thứ tự mới nhất trước của dữ liệu kết quả thi.
+    const emptyCounts = { passCount: 0, failCount: 0, pointsSum: 0, pointsCount: 0 };
+    for (const student of unitStudents) {
+        const code = safeText(student.code).trim();
+        if (code) students.set(`student:${code}`, { ...emptyCounts, code, name: student.name, unit: student.unit });
+    }
+
     for (const result of results) {
         const code = resultStudentCode(result).trim();
         const key = code ? `student:${code}` : `result:${result.id}`;
-        if (!students.has(key)) {
-            students.set(key, {
-                code,
-                name: result.studentName,
-                unit: result.displayUnit,
-                passed: result.passed === true,
-                attempts: 0,
-                pointsSum: 0,
-                pointsCount: 0
-            });
-        }
-        const student = students.get(key);
-        student.attempts++;
+        const student = students.get(key) || { ...emptyCounts, code, name: result.studentName, unit: result.displayUnit };
+        if (result.passed === true) student.passCount++;
+        else student.failCount++;
         const points = getDashboardExamPoints(result);
         if (points !== null) {
             student.pointsSum += points;
             student.pointsCount++;
         }
+        students.set(key, student);
     }
     return [...students.values()].sort((a, b) => compareStudentCodes(a.code, b.code));
 }
 
 function printExamResults() {
-    applyResultFilters(true);
+    const unitStudents = applyResultFilters(true);
     if (!examResultsReady) return showToast(examResultsError || 'Đang tải kết quả thi…', 'warning');
-    if (!filteredResults.length) return showToast('Không có kết quả phù hợp để in.', 'warning');
+    const search = document.getElementById('resultSearchStudent').value.trim();
+    if (search && !studentDirectoryReady) {
+        return showToast('Chưa đồng bộ xong danh sách học viên để in theo đơn vị.', 'warning');
+    }
 
-    const students = summarizeResultsByStudent(filteredResults);
+    const students = summarizeResultsByStudent(filteredResults, unitStudents);
+    if (!students.length) return showToast('Không có kết quả phù hợp để in.', 'warning');
     const rows = students.map((student, i) => `
         <tr class="${i % 2 ? 'alt' : ''}">
             <td class="c">${i + 1}</td>
             <td class="c"><b>${escapeHtml(student.code || '—')}</b></td>
             <td class="l">${escapeHtml(student.name || '—')}</td>
             <td class="l">${escapeHtml(student.unit || '—')}</td>
-            <td class="c">${student.attempts}</td>
-            <td class="c">${student.passed ? 'Đạt' : 'Không đạt'}</td>
+            <td class="c">${student.passCount + student.failCount}</td>
+            <td class="c">${student.passCount}/${student.failCount}</td>
             <td class="c">${student.pointsCount ? formatExamPoints(student.pointsSum / student.pointsCount) : '—'}</td>
             <td class="l">${student.code ? '' : 'Thiếu mã học viên'}</td>
         </tr>`).join('');
 
-    const search = document.getElementById('resultSearchStudent').value.trim();
     const selectedLabel = id => {
         const select = document.getElementById(id);
         return select.value ? select.selectedOptions[0]?.textContent || '' : '';
@@ -11083,11 +11089,11 @@ function printExamResults() {
             </colgroup>
             <thead><tr>
                 <th>STT</th><th>MÃ HỌC VIÊN</th><th>HỌ VÀ TÊN</th><th>ĐƠN VỊ</th>
-                <th>SỐ LƯỢT THI</th><th>KẾT QUẢ</th><th>ĐIỂM TRUNG BÌNH</th><th>GHI CHÚ</th>
+                <th>SỐ LƯỢT THI</th><th>Kết quả<br>Đạt/Không đạt</th><th>ĐIỂM TRUNG BÌNH</th><th>GHI CHÚ</th>
             </tr></thead>
             <tbody>${rows}</tbody>
         </table>`,
-        footer: '<div class="exam-report-note">Kết quả lấy theo lượt thi gần nhất trong phạm vi lọc. Điểm trung bình trên thang 10, tính từ các lượt có điểm hợp lệ.</div>'
+        footer: '<div class="exam-report-note">Kết quả ghi theo thứ tự số bài đạt/số bài không đạt trong phạm vi lọc. Điểm trung bình trên thang 10, tính từ các lượt có điểm hợp lệ.</div>'
     });
 }
 
@@ -11116,7 +11122,7 @@ function updateResultStats() {
 
 }
 
-function renderResultsTable() {
+function renderResultsTable(unitStudentCount = 0) {
 
     const tb = document.getElementById('resultsTableBody');
 
@@ -11130,7 +11136,10 @@ function renderResultsTable() {
 
     if (!page.length) {
 
-        const message = examResultsError || (examResultsReady ? 'Không có kết quả phù hợp' : 'Đang tải kết quả thi…');
+        const emptyMessage = unitStudentCount
+            ? `Có ${unitStudentCount} học viên khớp đơn vị và 0 lượt thi khớp bộ lọc. Bấm In kết quả thi để xem bảng tổng hợp.`
+            : 'Không có kết quả phù hợp';
+        const message = examResultsError || (examResultsReady ? emptyMessage : 'Đang tải kết quả thi…');
         tb.innerHTML = `<tr><td colspan="13" style="text-align:center;color:var(--text-muted)">${escapeHtml(message)}</td></tr>`;
 
         document.getElementById('resultsPagination').innerHTML = '';
