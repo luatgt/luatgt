@@ -3831,6 +3831,8 @@ const LIVE_MONITOR_CSS = `
 
             <b>Câu hỏi | Đáp án 1 | Đáp án 2 | Đáp án 3 | Đáp án 4 | Đáp án đúng (1-4) | Tên file ảnh</b>
 
+            <br>Cột H <b>Câu điểm liệt</b> có thể ghi 1 để đánh dấu câu liệt trong nhóm đang chọn. Ô trống là câu thường.
+
           </div>
 
         </div>
@@ -10131,7 +10133,8 @@ function renderQuestionsList() {
 
     c.innerHTML = tempQuestions.map((q, i) => {
 
-        const groupName = q.isLiet ? '⚠ Câu liệt' : (s?.groupDetails?.[q.groupIndex]?.name || '?');
+        const groupName = q.groupIndex === -1 ? '⚠ Câu liệt' : (s?.groupDetails?.[q.groupIndex]?.name || '?');
+        const criticalLabel = q.isLiet && q.groupIndex >= 0 ? ' • ⚠ Câu điểm liệt' : '';
 
         const preview = q.content.length > 80 ? q.content.substring(0, 80) + '...' : q.content;
 
@@ -10149,7 +10152,7 @@ function renderQuestionsList() {
 
                             <div style="font-size:13px; font-weight:600;">${escapeHtml(preview)}</div>
 
-                            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${escapeHtml(groupName)} • ${q.answers.length} đáp án</div>
+                            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${escapeHtml(groupName)}${criticalLabel} • ${q.answers.length} đáp án</div>
 
                         </div>
 
@@ -10209,7 +10212,10 @@ function removeQuestion(i) { tempQuestions.splice(i, 1); renderQuestionsList(); 
 
 function downloadQuestionTemplate() {
 
-    const data = [['Câu hỏi', 'Đáp án 1', 'Đáp án 2', 'Đáp án 3', 'Đáp án 4', 'Đáp án đúng (1-4)', 'Ảnh (tên file hoặc URL)'], ['Khi gặp đèn đỏ...', 'Dừng xe', 'Đi tiếp', 'Tăng tốc', 'Nhấn còi', '1', '']];
+    const data = [
+        ['Câu hỏi', 'Đáp án 1', 'Đáp án 2', 'Đáp án 3', 'Đáp án 4', 'Đáp án đúng (1-4)', 'Ảnh (tên file hoặc URL)', 'Câu điểm liệt'],
+        ['Khi gặp đèn đỏ...', 'Dừng xe', 'Đi tiếp', 'Tăng tốc', 'Nhấn còi', '1', '', '']
+    ];
 
     const ws = XLSX.utils.aoa_to_sheet(data);
 
@@ -10263,7 +10269,8 @@ function processQuestionExcelImport() {
 
             const rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { header: 1 });
 
-            let imported = 0, errors = 0;
+            const hasCriticalColumn = roomSearchText(rows[0]?.[7]) === 'cau diem liet';
+            let imported = 0, importedCritical = 0, errors = 0;
 
             for (let i = 1; i < rows.length; i++) {
 
@@ -10283,15 +10290,20 @@ function processQuestionExcelImport() {
 
                 if (correct < 1 || correct > answers.length) { errors++; continue; }
 
+                const flag = hasCriticalColumn ? roomSearchText(row[7]) : '';
+                const isLiet = ['1', 'co', 'true', 'x'].includes(flag);
+                if (!isLiet && !['', '0', 'khong', 'false'].includes(flag)) { errors++; continue; }
+
                 tempQuestions.push({
 
                     content, answers, correctAnswer: correct, groupIndex: groupIdx,
 
-                    imageUrl: safeText(row[6]).trim() || null, isLiet: false
+                    imageUrl: safeText(row[6]).trim() || null, isLiet
 
                 });
 
                 imported++;
+                if (isLiet) importedCritical++;
 
             }
 
@@ -10301,7 +10313,9 @@ function processQuestionExcelImport() {
 
             closeModal('importQuestionsModal');
 
-            showToast(`Đã nhập ${imported} câu hỏi!`, 'success');
+            const criticalCount = importedCritical ? `, gồm ${importedCritical} câu điểm liệt` : '';
+            const skipped = errors ? ` Bỏ qua ${errors} dòng có dữ liệu chưa hợp lệ.` : '';
+            showToast(`Đã nhập ${imported} câu hỏi${criticalCount}.${skipped}`, errors ? 'warning' : 'success');
 
         } catch (error) { showToast('Lỗi đọc file: ' + error.message, 'error'); }
 
