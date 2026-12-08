@@ -21,10 +21,10 @@ jobs:
     outputs:
       publish: ${{ steps.export.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: Chuẩn bị nội dung Pages
@@ -42,7 +42,7 @@ jobs:
           NODE_PATH: ${{ runner.temp }}/luatgt-export/node_modules
         run: node .github/scripts/publish-practice.cjs
       - if: steps.export.outputs.publish == 'true'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
@@ -59,4 +59,4 @@ jobs:
     steps:
       - name: Triển khai GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
