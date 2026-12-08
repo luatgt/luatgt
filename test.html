@@ -1661,6 +1661,7 @@ const ExamPapers = (() => {
       <div class="fixed-paper-choice" id="mFixedPaperChoice" hidden>
         <label for="mFixedPaperSelect">Chọn đề cố định</label>
         <select id="mFixedPaperSelect" onchange="refreshFixedPaperChoice()"></select>
+        <p id="mFixedPaperHint">Danh sách xếp theo thứ tự từ đề 01.</p>
         <p id="mFixedPaperStatus" role="status"></p>
       </div>
       <div class="modal-info-grid">
@@ -2139,6 +2140,27 @@ const ExamPapers = (() => {
     }
   }
 
+  function fixedPracticeProgressKey(set) {
+    const learner = IS_STUDENT ? (activeStudent?.id || studentCode) : 'guest';
+    return 'luatgt.fixed-progress.' + JSON.stringify([GUEST_MODE, learner, set.id || set.code]);
+  }
+
+  function suggestedFixedPaper(set) {
+    try {
+      const last = Number(localStorage.getItem(fixedPracticeProgressKey(set)));
+      return Number.isSafeInteger(last) && last > 0 ? Math.min(last + 1, Math.max(1, ExamPapers.count(set))) : 1;
+    } catch (_) {
+      return 1;
+    }
+  }
+
+  function rememberFixedPractice(set) {
+    const completed = set.completedFixedPaperNumber;
+    if (!Number.isSafeInteger(completed) || completed < 1) return;
+    try { localStorage.setItem(fixedPracticeProgressKey(set), String(completed)); }
+    catch (_) { /* Thứ tự vẫn có thể chọn trong danh sách khi trình duyệt chặn lưu. */ }
+  }
+
   function openSet(id) {
     selectedSet = allSets.find(s => s.id === id);
     if (!selectedSet) return;
@@ -2153,7 +2175,11 @@ const ExamPapers = (() => {
     renderExamDetails(fixed ? {} : selectedSet);
     document.getElementById("examModal").classList.add("show");
     if (fixed) {
-      ExamPapers.fillOptions(document.getElementById('mFixedPaperSelect'), ExamPapers.count(selectedSet));
+      const next = suggestedFixedPaper(selectedSet);
+      ExamPapers.fillOptions(document.getElementById('mFixedPaperSelect'), ExamPapers.count(selectedSet), next);
+      document.getElementById('mFixedPaperHint').textContent = next > 1
+        ? 'Hệ thống gợi ý đề tiếp theo đã lưu trên trình duyệt này. Bạn có thể chọn lại bất kỳ đề nào.'
+        : 'Bắt đầu từ đề 01 hoặc chọn đề trong danh sách.';
       refreshFixedPaperChoice();
     }
   }
@@ -2396,6 +2422,7 @@ const ExamPapers = (() => {
         }
       }
       const prepared = await prepareExamAttempt(latestSet, 19, requestedPaper);
+      if (requestedPaper) prepared.set.completedFixedPaperNumber = requestedPaper;
       await requireTestAccess();
       startExamAttempt(prepared);
       if (IS_STUDENT) startExamPresence();
@@ -2845,6 +2872,7 @@ const ExamPapers = (() => {
 
     _testPresence?.setActivity(saveOk ? 'submitted' : 'saveError', _waitRoomId, () => details);
     if (saveOk) updateStudentExamSummary({ set, correct, passed });
+    if (saveOk || IS_GUEST) rememberFixedPractice(set);
     showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, passRequireLiet, gradingResult, saveOk, saveError, savedDocId });
     return saveOk;
   }
