@@ -1078,6 +1078,33 @@ main { flex: 1; padding: 24px; overflow-y: auto; min-width: 0; }
 /* ===== TABLE ===== */
 .tableWrap { overflow-x: auto; overflow-y: auto; max-height: 520px; border-radius: var(--radius-md); border: 1px solid var(--border); }
 .table-wrapper { overflow-x: auto; overflow-y: auto; max-height: 520px; border-radius: var(--radius-md); }
+.question-report-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.question-report-filters input { flex: 1 1 230px; min-width: 0; }
+.question-report-filters input, .question-report-filters select, #questionReportReviewForm select, #questionReportReviewForm textarea {
+    border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px;
+    background: var(--bg-card); color: var(--text-primary); font: inherit;
+}
+#questionReportTotals { margin: 0 0 10px; font-size: 13px; color: var(--text-secondary); }
+#questionReportPagination[hidden] { display: none; }
+#questionReportTable td { white-space: normal; overflow-wrap: anywhere; }
+#questionReportTable small { display: block; color: var(--text-secondary); margin-top: 3px; }
+#questionReportTable .question-report-note { min-width: 170px; max-width: 320px; }
+#adminQuestionReportDialog {
+    width: min(720px, calc(100% - 24px)); max-height: calc(100% - 24px);
+    margin: auto; padding: 20px; overflow: auto; border: 1px solid var(--border);
+    border-radius: var(--radius-lg); background: var(--bg-card); color: var(--text-primary);
+}
+#adminQuestionReportDialog::backdrop { background: rgba(15, 23, 42, .55); }
+#adminQuestionReportDialog h3, #adminQuestionReportDialog h4 { margin: 0 0 7px; }
+#adminQuestionReportDialog section { margin: 14px 0; }
+#adminQuestionReportDialog .question-report-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#adminQuestionReportAnswers { padding-left: 25px; margin: 6px 0; }
+#adminQuestionReportAnswers li { margin: 4px 0; overflow-wrap: anywhere; }
+#adminQuestionReportMeta { color: var(--text-secondary); font-size: 13px; }
+#questionReportReviewForm { display: grid; gap: 8px; }
+#questionReportReviewForm textarea { resize: vertical; }
+#questionReportReviewMessage { color: var(--danger); font-size: 13px; }
+.question-report-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 600px; }
 th, td { padding: 12px 14px; border-bottom: 1px solid var(--border-light); text-align: center; vertical-align: middle; }
 th { background: var(--bg-table-head); color: var(--text-secondary); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.4px; position: sticky; top: 0; z-index: 5; cursor: pointer; user-select: none; white-space: nowrap; border-bottom: 2px solid var(--border); }
@@ -1994,6 +2021,11 @@ const LIVE_MONITOR_CSS = `
             <button onclick="showPage('study_materials',this)">
                 <span class="menu-icon" aria-hidden="true">📚</span>
                 <span class="menu-text">Tài liệu ôn tập</span>
+            </button>
+
+            <button onclick="showPage('question_reports',this)">
+                <span class="menu-icon" aria-hidden="true">⚑</span>
+                <span class="menu-text">Báo lỗi câu hỏi</span>
             </button>
 
             <button onclick="showPage('results',this)">
@@ -4326,6 +4358,82 @@ D. Đáp án D
 
     <!-- ========== NOTIFICATIONS PAGE ========== -->
 
+    <section class="page" id="question_reports" aria-labelledby="questionReportsHeading">
+      <div class="page-header">
+        <h2 id="questionReportsHeading">Báo lỗi câu hỏi</h2>
+        <button type="button" class="btn btn-secondary" onclick="reloadQuestionReports()">Tải lại</button>
+      </div>
+      <div class="card">
+        <div class="question-report-filters">
+          <input type="search" id="questionReportSearch" aria-label="Tìm báo lỗi câu hỏi"
+                 placeholder="Tìm câu hỏi, bộ đề, mã HV…" oninput="filterQuestionReports()">
+          <select id="questionReportCategoryFilter" aria-label="Lọc loại lỗi" onchange="filterQuestionReports()">
+            <option value="">Tất cả loại lỗi</option>
+            <option value="question">Nội dung câu hỏi</option>
+            <option value="answer">Phương án hoặc đáp án đúng</option>
+            <option value="both">Cả câu hỏi và đáp án</option>
+            <option value="image">Hình ảnh</option>
+            <option value="other">Lỗi khác</option>
+          </select>
+          <select id="questionReportStatusFilter" aria-label="Lọc trạng thái" onchange="filterQuestionReports()">
+            <option value="">Tất cả trạng thái</option>
+            <option value="new">Mới</option>
+            <option value="reviewing">Đang kiểm tra</option>
+            <option value="resolved">Đã xử lý</option>
+          </select>
+        </div>
+        <p id="questionReportTotals" role="status"></p>
+        <div class="table-wrapper">
+          <table id="questionReportTable">
+            <thead><tr>
+              <th>Ngày gửi</th><th>Bộ đề và câu hỏi</th><th>Loại lỗi</th><th>Mô tả</th>
+              <th>Người gửi</th><th>Trạng thái</th><th>Chi tiết</th>
+            </tr></thead>
+            <tbody id="questionReportRows"></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="questionReportPagination" style="margin-top:12px" hidden>
+          <button type="button" id="questionReportsPrev" onclick="changeQuestionReportPage(-1)">Trước</button>
+          <span class="page-info" id="questionReportsPageLabel"></span>
+          <button type="button" id="questionReportsNext" onclick="changeQuestionReportPage(1)">Sau</button>
+        </div>
+      </div>
+    </section>
+
+    <dialog id="adminQuestionReportDialog" aria-labelledby="adminQuestionReportTitle">
+      <h3 id="adminQuestionReportTitle">Chi tiết báo lỗi</h3>
+      <p id="adminQuestionReportMeta" class="question-report-text"></p>
+      <section>
+        <h4>Câu hỏi tại thời điểm báo</h4>
+        <p id="adminQuestionReportText" class="question-report-text"></p>
+        <p id="adminQuestionReportImage">
+          <a href="" target="_blank" rel="noopener noreferrer" id="adminQuestionReportImageLink">Xem ảnh câu hỏi</a>
+          <span id="adminQuestionReportImageHint">Câu có ảnh lưu trong ngân hàng câu hỏi.</span>
+        </p>
+        <ol type="A" id="adminQuestionReportAnswers"></ol>
+        <b id="adminQuestionReportAnswerKey"></b>
+      </section>
+      <section>
+        <h4>Ý kiến người báo</h4>
+        <p id="adminQuestionReportNote" class="question-report-text"></p>
+      </section>
+      <form id="questionReportReviewForm">
+        <label for="questionReportReviewStatus">Trạng thái</label>
+        <select id="questionReportReviewStatus">
+          <option value="new">Mới</option>
+          <option value="reviewing">Đang kiểm tra</option>
+          <option value="resolved">Đã xử lý</option>
+        </select>
+        <label for="questionReportReviewNote">Ghi chú xử lý</label>
+        <textarea id="questionReportReviewNote" rows="3" maxlength="1000"></textarea>
+        <p id="questionReportReviewMessage" role="status"></p>
+        <div class="question-report-form-actions">
+          <button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()">Đóng</button>
+          <button type="submit" class="btn btn-primary" id="questionReportReviewSaveButton">Lưu xử lý</button>
+        </div>
+      </form>
+    </dialog>
+
     <div class="page" id="notifications">
 
       <div class="page-header">
@@ -6329,6 +6437,8 @@ function closeModal(id) {
 
 function showPage(id, btn) {
 
+    if (id !== 'question_reports') stopQuestionReports();
+
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
 
     const page = document.getElementById(id);
@@ -6358,6 +6468,8 @@ function showPage(id, btn) {
         case 'question_sets': loadQuestionSets(); break;
 
         case 'study_materials': openAdminStudyMaterials(); break;
+
+        case 'question_reports': startQuestionReports(); break;
 
         case 'results': loadAllExamResults(); break;
 
@@ -13559,6 +13671,223 @@ async function editNotification(id) {
 
 }
 
+const questionReportCategories = {
+    question: 'Nội dung câu hỏi',
+    answer: 'Phương án hoặc đáp án đúng',
+    both: 'Cả câu hỏi và đáp án',
+    image: 'Hình ảnh',
+    other: 'Lỗi khác'
+};
+const questionReportStatuses = { new: 'Mới', reviewing: 'Đang kiểm tra', resolved: 'Đã xử lý' };
+const questionReportDate = new Intl.DateTimeFormat('vi-VN', {
+    timeZone: EXAM_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+});
+const questionReportsView = {
+    records: [], page: 1, unsubscribe: null, loading: true, error: '', editing: null
+};
+
+function startQuestionReports() {
+    if (questionReportsView.unsubscribe) return;
+    questionReportsView.loading = true;
+    questionReportsView.error = '';
+    renderQuestionReports();
+    questionReportsView.unsubscribe = db.collection('questionReports').orderBy('createdAt', 'desc')
+        .onSnapshot({ includeMetadataChanges: true }, snapshot => {
+            if (snapshot.metadata?.fromCache) return;
+            questionReportsView.records = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+            questionReportsView.loading = false;
+            renderQuestionReports();
+        }, error => {
+            questionReportsView.unsubscribe = null;
+            questionReportsView.loading = false;
+            questionReportsView.error = 'Không tải được báo lỗi câu hỏi. Bấm Tải lại để thử lại.';
+            renderQuestionReports();
+            console.warn('Tải báo lỗi câu hỏi:', error.code || error.message);
+        });
+}
+
+function stopQuestionReports() {
+    questionReportsView.unsubscribe?.();
+    questionReportsView.unsubscribe = null;
+    questionReportsView.records = [];
+    questionReportsView.page = 1;
+    questionReportsView.editing = null;
+    document.getElementById('questionReportRows').replaceChildren();
+    const dialog = document.getElementById('adminQuestionReportDialog');
+    if (dialog.open) dialog.close();
+}
+
+function reloadQuestionReports() {
+    stopQuestionReports();
+    startQuestionReports();
+}
+
+function filterQuestionReports() {
+    questionReportsView.page = 1;
+    renderQuestionReports();
+}
+
+function changeQuestionReportPage(delta) {
+    questionReportsView.page += delta;
+    renderQuestionReports();
+}
+
+function formatQuestionReportTime(timestamp) {
+    const time = roomTimestampMillis(timestamp);
+    return Number.isFinite(time) ? questionReportDate.format(time) : '—';
+}
+
+function questionReportSender(report) {
+    return report.studentCode ? `HV ${report.studentCode}` : 'Khách ôn luyện';
+}
+
+function renderQuestionReports() {
+    const { records, loading, error } = questionReportsView;
+    const body = document.getElementById('questionReportRows');
+    const navigation = document.getElementById('questionReportPagination');
+    if (loading || error) {
+        safeSet('questionReportTotals', '');
+        body.innerHTML = `<tr><td colspan="7">${escapeHtml(error || 'Đang tải báo lỗi câu hỏi…')}</td></tr>`;
+        navigation.hidden = true;
+        return;
+    }
+
+    const search = roomSearchText(document.getElementById('questionReportSearch').value);
+    const category = document.getElementById('questionReportCategoryFilter').value;
+    const status = document.getElementById('questionReportStatusFilter').value;
+    const matching = records.filter(report => (!category || report.category === category) &&
+        (!status || report.status === status) &&
+        (!search || [report.setName, report.setCode, report.questionText, report.questionId, report.comment,
+            report.reviewNote, questionReportSender(report)].some(value => roomSearchText(value).includes(search))));
+    const counts = { new: 0, reviewing: 0, resolved: 0 };
+    for (const report of records) {
+        if (Object.hasOwn(counts, report.status)) counts[report.status]++;
+    }
+    safeSet('questionReportTotals',
+        `${records.length} báo cáo · ${counts.new} mới · ${counts.reviewing} đang kiểm tra · ${counts.resolved} đã xử lý` +
+        (matching.length < records.length ? ` · ${matching.length} khớp bộ lọc` : ''));
+
+    const pageSize = 20;
+    const maxPage = Math.max(1, Math.ceil(matching.length / pageSize));
+    const page = Math.min(maxPage, Math.max(1, questionReportsView.page));
+    questionReportsView.page = page;
+    const visible = matching.slice((page - 1) * pageSize, page * pageSize);
+    const preview = (value, size) => {
+        const text = safeText(value);
+        return escapeHtml(text.length > size ? text.slice(0, size) + '…' : text);
+    };
+    body.innerHTML = visible.map(report => `<tr>
+        <td>${escapeHtml(formatQuestionReportTime(report.createdAt))}</td>
+        <td><b>${escapeHtml(report.setName || report.setCode || '—')}</b>
+            <small>Câu ${escapeHtml(report.questionNumber)} · ${preview(report.questionText, 100)}</small></td>
+        <td>${escapeHtml(questionReportCategories[report.category] || '—')}</td>
+        <td class="question-report-note">${preview(report.comment, 120)}</td>
+        <td>${escapeHtml(questionReportSender(report))}</td>
+        <td>${escapeHtml(questionReportStatuses[report.status] || '—')}</td>
+        <td><button type="button" class="btn btn-info btn-sm">Xem</button></td>
+    </tr>`).join('') || '<tr><td colspan="7">Không có báo cáo phù hợp.</td></tr>';
+    body.querySelectorAll('button').forEach((button, index) =>
+        button.addEventListener('click', () => openQuestionReportReview(visible[index])));
+    navigation.hidden = maxPage === 1;
+    safeSet('questionReportsPageLabel', `Trang ${page}/${maxPage}`);
+    document.getElementById('questionReportsPrev').disabled = page === 1;
+    document.getElementById('questionReportsNext').disabled = page === maxPage;
+}
+
+function openQuestionReportReview(report) {
+    const dialog = document.getElementById('adminQuestionReportDialog');
+    if (dialog.open) return;
+    questionReportsView.editing = { report };
+    const reference = [
+        report.setCode && `Mã bộ đề ${report.setCode}`,
+        report.bankOrder && `Câu số ${report.bankOrder} trong ngân hàng`,
+        report.questionId && `Mã câu hỏi ${report.questionId}`
+    ].filter(Boolean).join(' · ');
+    safeSet('adminQuestionReportMeta', [
+        [report.setName, `Câu ${report.questionNumber} trong bài`, questionReportCategories[report.category]].filter(Boolean).join(' · '),
+        reference, `${questionReportSender(report)} · ${formatQuestionReportTime(report.createdAt)}`,
+        report.reviewedAt && `Cập nhật xử lý ${formatQuestionReportTime(report.reviewedAt)}`
+    ].filter(Boolean).join('\n'));
+    safeSet('adminQuestionReportText', report.questionText || '—');
+    safeSet('adminQuestionReportNote', report.comment || '—');
+    const answers = Array.isArray(report.answers) ? report.answers : [];
+    document.getElementById('adminQuestionReportAnswers').replaceChildren(...answers.map((answer, index) => {
+        const item = document.createElement('li');
+        item.textContent = answer;
+        if (index + 1 === report.correctAnswer) item.style.fontWeight = '700';
+        return item;
+    }));
+    const key = answers[report.correctAnswer - 1];
+    safeSet('adminQuestionReportAnswerKey',
+        key == null ? 'Đáp án hệ thống ghi nhận —' : `Đáp án hệ thống ghi nhận ${String.fromCharCode(64 + report.correctAnswer)}`);
+
+    const image = document.getElementById('adminQuestionReportImageLink');
+    let imageUrl = null;
+    try {
+        const url = report.imageUrl && new URL(report.imageUrl, location.href);
+        if (url && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) imageUrl = url;
+    } catch (_) {}
+    image.hidden = !imageUrl;
+    if (imageUrl) {
+        image.href = imageUrl.href;
+        image.textContent = imageUrl.origin === location.origin
+            ? 'Xem ảnh câu hỏi' : 'Xem ảnh tại ' + imageUrl.hostname;
+    } else {
+        image.removeAttribute('href');
+    }
+    document.getElementById('adminQuestionReportImage').hidden = !report.hasImage;
+    document.getElementById('adminQuestionReportImageHint').hidden = Boolean(imageUrl);
+
+    document.getElementById('questionReportReviewStatus').value = report.status || 'new';
+    document.getElementById('questionReportReviewNote').value = report.reviewNote || '';
+    document.getElementById('questionReportReviewSaveButton').disabled = false;
+    safeSet('questionReportReviewMessage', '');
+    dialog.showModal();
+}
+
+async function saveQuestionReportReview(event) {
+    event.preventDefault();
+    const editing = questionReportsView.editing;
+    const button = document.getElementById('questionReportReviewSaveButton');
+    const user = auth.currentUser;
+    if (!editing || button.disabled || !user) return;
+    const { report } = editing;
+    const status = document.getElementById('questionReportReviewStatus').value;
+    const reviewNote = document.getElementById('questionReportReviewNote').value.trim();
+    const ref = db.collection('questionReports').doc(report.id);
+    button.disabled = true;
+    safeSet('questionReportReviewMessage', '');
+
+    try {
+        await db.runTransaction(async transaction => {
+            const snapshot = await transaction.get(ref);
+            if (!snapshot.exists) throw new Error('Báo cáo không còn tồn tại.');
+            const latest = snapshot.data();
+            if (latest.status !== report.status || (latest.reviewNote || '') !== (report.reviewNote || '') ||
+                (roomTimestampMillis(latest.reviewedAt) || 0) !== (roomTimestampMillis(report.reviewedAt) || 0)) {
+                throw new Error('Báo cáo vừa được cập nhật. Đóng và mở lại để xem nội dung mới.');
+            }
+            transaction.update(ref, {
+                status, reviewNote, reviewedBy: user.uid,
+                reviewedAt: firebase.firestore.FieldValue.serverTimestamp()
+            });
+        });
+        const dialog = document.getElementById('adminQuestionReportDialog');
+        if (questionReportsView.editing === editing && dialog.open) dialog.close();
+        showToast('Đã lưu xử lý báo lỗi.', 'success');
+    } catch (error) {
+        if (questionReportsView.editing === editing) {
+            safeSet('questionReportReviewMessage',
+                error.code ? 'Chưa lưu được xử lý. Vui lòng kiểm tra kết nối và thử lại.' : error.message);
+        }
+    } finally {
+        if (questionReportsView.editing === editing) button.disabled = false;
+    }
+}
+
+document.getElementById('questionReportReviewForm').addEventListener('submit', saveQuestionReportReview);
+
 function loadAllExamResults() {
     const fillOptions = (id, label, items) => {
         const select = document.getElementById(id);
@@ -13978,6 +14307,7 @@ window.onload = async function () {
         if (!user) {
 
             showToast('⚠ Phiên đăng nhập đã kết thúc. Đang chuyển hướng...', 'warning', 2500);
+            stopQuestionReports();
 
             setTimeout(() => { location.href = 'index.html'; }, 2500);
 
