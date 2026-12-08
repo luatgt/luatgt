@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Trang Học Viên | HỆ THỐNG THI LUẬT GIAO THÔNG ĐƯỜNG BỘ</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" crossorigin="anonymous" onload="renderStudentResultsChart()"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
@@ -871,7 +871,7 @@ header { padding-top: env(safe-area-inset-top); }
 .student-room-time{font-size:13px;margin:7px 0;}
 </style>
 <link rel="icon" href="data:,">
-<script src="luatgt-access.js"></script>
+<script src="luatgt-access.js?v=20261208-login"></script>
 </head>
 <body>
 
@@ -1506,31 +1506,20 @@ function timeAgo(val) {
 function showConfirmLogout() { document.getElementById('confirmLogoutModal').classList.add('show'); }
 function closeConfirmLogout() { document.getElementById('confirmLogoutModal').classList.remove('show'); }
 
-async function doLogout() {
-  await _studentPresence?.stop(true);
-  try {
-    const _sessId = localStorage.getItem('studentId') || studentCode;
-    if (db && _sessId) await db.collection('sessions').doc(_sessId).delete();
-  } catch(_) {}
-  
-  localStorage.removeItem('sessionToken_' + studentCode);
-  sessionStorage.removeItem('sessionToken_' + studentCode);
-  
-  try {
-    if (auth && auth.currentUser) await auth.signOut();
-  } catch(_) {}
-  
-  const notifKeysToKeep = {};
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i);
-    if (k && (k.startsWith('deletedNotifIds_') || k.startsWith('readNotifIds_'))) {
-      notifKeysToKeep[k] = localStorage.getItem(k);
-    }
-  }
-  
-  localStorage.clear();
-  Object.entries(notifKeysToKeep).forEach(([k, v]) => localStorage.setItem(k, v));
-  location.replace('index.html');
+function stopStudentPage(offline) {
+  maintenanceGate?.stop();
+  UnsubManager.removeAll();
+  clearTimeout(_inviteTimeout);
+  clearInterval(_roomListTimer);
+  stopWaitingRoom();
+  return _studentPresence?.stop(offline);
+}
+
+function doLogout() {
+  if (accessEnded) return;
+  accessEnded = true;
+  isKicked = true;
+  void LuatgtAccess.logoutStudent(activeStudentAccess, auth, db, stopStudentPage);
 }
 
 // =====================================================================
@@ -1561,8 +1550,8 @@ function kickOut(title, message, icon) {
     if (cdEl) cdEl.textContent = s;
     if (s <= 0) {
       clearInterval(interval);
-      localStorage.clear();
-      location.href = 'index.html';
+      LuatgtAccess.clearStudent(activeStudentAccess);
+      location.replace('index.html');
     }
   }, 1000);
 }
@@ -1571,36 +1560,29 @@ function kickOut(title, message, icon) {
 // SESSION MONITOR
 // =====================================================================
 function startSessionMonitor() {
-  const studentId = localStorage.getItem('studentId') || studentCode;
-  const myToken = localStorage.getItem('sessionToken_' + studentId)
-    || localStorage.getItem('sessionToken_' + studentCode);
-  
-  if (!myToken || !db || !studentId) return;
-  
-  // Phát hiện tab mới trong cùng browser
+  if (!activeStudentAccess || accessEnded || isKicked) return;
+  const { id, token } = activeStudentAccess;
+
   if (typeof BroadcastChannel !== 'undefined') {
     try {
-      const _sbc = new BroadcastChannel('exam_session_v1');
-      _sbc.onmessage = ev => {
-        if (ev.data?.type === 'NEW_LOGIN'
-          && (ev.data?.code === studentCode || ev.data?.code === studentId)
-          && !isKicked) {
-          kickOut('📱 Đăng nhập từ tab khác',
-            'Tài khoản vừa đăng nhập ở tab khác. Phiên này bị kết thúc.',
-            '⚠️');
+      const channel = new BroadcastChannel('exam_session_v1');
+      channel.onmessage = event => {
+        const notification = event.data;
+        if (notification?.type === 'NEW_LOGIN' && notification.code === studentCode &&
+            notification.token && notification.token !== token && !accessEnded) {
+          kickOut('📱 Đăng nhập từ tab khác', 'Tài khoản vừa tạo một phiên đăng nhập mới.', '⚠️');
         }
       };
-    } catch(_) {}
+      UnsubManager.add('sessionBroadcast', () => channel.close());
+    } catch (err) {
+      console.warn('Theo dõi phiên giữa các tab:', err.message);
+    }
   }
-  
-  // Phát hiện thiết bị khác
-  UnsubManager.add('sessions', db.collection('sessions').doc(studentId).onSnapshot(snap => {
-    if (!snap.exists || isKicked) return;
-    const serverToken = snap.data()?.token;
-    if (serverToken && serverToken !== myToken) {
-      kickOut('📱 Phiên bị thay thế',
-        'Tài khoản đăng nhập từ thiết bị khác. Nếu không phải bạn — đổi mật khẩu ngay!',
-        '⚠️');
+
+  UnsubManager.add('sessions', db.collection('sessions').doc(id).onSnapshot({ includeMetadataChanges: true }, snapshot => {
+    if (accessEnded || isKicked || snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
+    if (!snapshot.exists || snapshot.data()?.token !== token) {
+      kickOut('🔒 Phiên đã kết thúc', 'Hãy quay lại trang đăng nhập để tiếp tục.', '⚠️');
     }
   }, err => console.warn('Session monitor lỗi:', err.code)));
 }
@@ -1613,23 +1595,20 @@ async function initPage() {
     location.replace('index.html');
     return;
   }
+  UnsubManager.add('studentLogout', LuatgtAccess.watchStudentLogout(activeStudentAccess, doLogout));
   try {
-    await _doEnsureAuth();
     maintenanceGate = LuatgtAccess.watch(db, _doEnsureAuth, state => {
       if (accessEnded || !LuatgtAccess.expired(activeStudentAccess, state)) return;
       accessEnded = true;
       isKicked = true;
-      LuatgtAccess.leave(activeStudentAccess, auth, () => {
-        _studentPresence?.stop(true);
-        UnsubManager.removeAll();
-        maintenanceGate?.stop();
-      });
+      LuatgtAccess.leave(activeStudentAccess, auth, () => stopStudentPage(true));
     });
     await maintenanceGate.requireOpen();
     if (accessEnded) return;
   } catch (error) {
     if (!accessEnded) {
-      alert(LuatgtAccess.message(error));
+      maintenanceGate?.stop();
+      sessionStorage.setItem('luatgtStudentPageError', LuatgtAccess.message(error));
       location.replace('index.html');
     }
     return;
@@ -1669,10 +1648,7 @@ async function initPage() {
     if (typeof startRealtimeListeners=== 'function') startRealtimeListeners();
     if (typeof startPresence         === 'function') startPresence();
 
-    setTimeout(() => {
-      try { if (typeof startSessionMonitor === 'function') startSessionMonitor(); }
-      catch(e) { console.warn('sessionMonitor lỗi:', e); }
-    }, 3000);
+    startSessionMonitor();
 
     if (cachedId && typeof _syncStudentFromFirestore === 'function') {
       _syncStudentFromFirestore(cachedId);
@@ -1728,6 +1704,7 @@ async function _syncStudentFromFirestore(studentId) {
       if (!q.empty) snap = q.docs[0]; else return;
     }
     
+    if (accessEnded || isKicked || !LuatgtAccess.sameStudentSession(activeStudentAccess)) return;
     const data = { id: snap.id, ...snap.data() };
     
     if (data.status === 'locked') {
@@ -1816,12 +1793,18 @@ function renderExamResults(logs) {
   if (noDataEl) noDataEl.style.display = 'none';
   if (chartWrapEl) chartWrapEl.style.display = 'block';
   
+  renderStudentResultsChart();
+}
+
+function renderStudentResultsChart() {
+  const pass = Number(document.getElementById('passExam')?.textContent) || 0;
+  const fail = Number(document.getElementById('failExam')?.textContent) || 0;
   const total2 = pass + fail;
-  const pPct = total2 ? Math.round(pass * 100 / total2) : 0;
-  if (chart) chart.destroy();
-  
+  if (!total2) return;
+  const pPct = Math.round(pass * 100 / total2);
   const canvasEl = document.getElementById('resultChart');
   if (canvasEl && typeof Chart !== 'undefined') {
+    if (chart) chart.destroy();
     chart = new Chart(canvasEl, {
       type: 'doughnut',
       data: {

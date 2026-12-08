@@ -2,6 +2,7 @@
   'use strict';
 
   const guestKey = 'luatgtGuestVisit';
+  const logoutKey = 'luatgtStudentLogout';
   const studentKeys = [
     'userType', 'studentCode', 'studentId', 'studentName', 'studentUnit',
     'studentObject', 'studentCourse', 'studentMaintenanceGeneration'
@@ -10,6 +11,14 @@
 
   function error(code, message) {
     return Object.assign(new Error(message), { code });
+  }
+
+  function withDeadline(promise, milliseconds, timeoutMessage = 'Máy chủ phản hồi chậm. Vui lòng thử lại.') {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(error('operation-timeout', timeoutMessage)), milliseconds);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
   }
 
   function message(err) {
@@ -207,6 +216,65 @@
     }
   }
 
+  function sameStudentSession(session) {
+    const current = studentSession();
+    return Boolean(session && current?.id === session.id && current.token === session.token);
+  }
+
+  function watchStudentLogout(session, onLogout) {
+    if (!session) return () => {};
+    const marker = JSON.stringify([session.id, session.token]);
+    function onStorage(event) {
+      if (event.key === logoutKey && event.newValue === marker) onLogout();
+    }
+    function onPageShow(event) {
+      if (event.persisted && !sameStudentSession(session)) onLogout();
+    }
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }
+
+  async function logoutStudent(session, auth, db, cleanup) {
+    const owned = sameStudentSession(session);
+    const user = auth?.currentUser;
+    const online = owned && navigator.onLine !== false;
+    document.body.style.visibility = 'hidden';
+
+    const pending = [];
+    try { pending.push(Promise.resolve(cleanup?.(online))); }
+    catch (err) { console.warn('Dừng theo dõi khi đăng xuất:', err.code || err.message); }
+    clearStudent(session);
+    if (owned) {
+      try {
+        localStorage.setItem(logoutKey, JSON.stringify([session.id, session.token]));
+        localStorage.removeItem(logoutKey);
+      } catch (err) { console.warn('Thông báo đăng xuất cho tab khác:', err.message); }
+    }
+
+    if (online && db) {
+      pending.push(Promise.resolve().then(() => {
+        const reference = db.collection('sessions').doc(session.id);
+        return db.runTransaction(async transaction => {
+          const record = await transaction.get(reference);
+          if (record.exists && record.data().token === session.token) transaction.delete(reference);
+        });
+      }));
+    }
+    try {
+      await withDeadline(Promise.allSettled(pending), 300).catch(() => {});
+      if (owned && user?.isAnonymous && auth.currentUser === user && !studentSession() &&
+          localStorage.getItem('userType') !== 'admin') {
+        await withDeadline(Promise.resolve().then(() => auth.signOut()), 150).catch(() => {});
+      }
+    } finally {
+      location.replace('index.html');
+    }
+  }
+
   function expired(session, state) {
     return state.ready && (state.enabled || Boolean(session && session.generation !== state.generation));
   }
@@ -228,6 +296,7 @@
 
   window.LuatgtAccess = Object.freeze({
     ensureAuth, watch, message, stateOf, assertAvailable, maintenanceRef, setMaintenance,
-    startGuest, guestVisit, clearGuest, studentSession, rememberStudent, clearStudent, expired, leave
+    startGuest, guestVisit, clearGuest, studentSession, rememberStudent, clearStudent, expired, leave,
+    withDeadline, sameStudentSession, watchStudentLogout, logoutStudent
   });
 }());

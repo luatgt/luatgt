@@ -74,7 +74,7 @@ canvas{
  height:320px !important;
 }
 </style>
-<script src="luatgt-access.js"></script>
+<script src="luatgt-access.js?v=20261208-login"></script>
 </head>
 
 <body>
@@ -148,6 +148,12 @@ async function initChartPage() {
         if (ended || !LuatgtAccess.expired(session, state)) return;
         ended = true;
         LuatgtAccess.leave(session, auth, () => gate.stop());
+    });
+    LuatgtAccess.watchStudentLogout(session, () => {
+        if (ended) return;
+        ended = true;
+        gate.stop();
+        location.replace('index.html');
     });
     try {
         await gate.requireOpen();

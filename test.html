@@ -1526,7 +1526,7 @@ const ExamPapers = (() => {
     }
     .modal { padding-bottom: env(safe-area-inset-bottom); }
   </style>
-<script src="luatgt-access.js"></script>
+<script src="luatgt-access.js?v=20261208-login"></script>
 </head>
 
 <body>
@@ -1968,14 +1968,7 @@ const ExamPapers = (() => {
   function leaveTestForMaintenance() {
     if (accessEnded) return;
     accessEnded = true;
-    examSubmitted = true;
-    clearInterval(timerInterval);
-    clearInterval(_waitCdInterval);
-    LuatgtAccess.leave(activeStudent, auth, () => {
-      UnsubManager.removeAll();
-      maintenanceGate?.stop();
-      _testPresence?.stop(true);
-    });
+    LuatgtAccess.leave(activeStudent, auth, () => stopTestPage(true));
   }
 
   function showGuestEntry() {
@@ -2055,22 +2048,25 @@ const ExamPapers = (() => {
   // ================================================================
   function showConfirmLogout() { document.getElementById("confirmLogoutModal").classList.add("show"); }
   function closeConfirmLogout() { document.getElementById("confirmLogoutModal").classList.remove("show"); }
-  async function doLogout() {
+  function stopTestPage(offline) {
+    examSubmitted = true;
+    clearInterval(timerInterval);
+    clearInterval(_waitCdInterval);
+    UnsubManager.removeAll();
+    maintenanceGate?.stop();
+    return _testPresence?.stop(offline);
+  }
+
+  function doLogout() {
+    if (accessEnded) return;
+    accessEnded = true;
     if (IS_GUEST) {
+      stopTestPage(false);
       LuatgtAccess.clearGuest();
-      location.href = "index.html";
+      location.replace('index.html');
       return;
     }
-    await _testPresence?.stop(true);
-    try { if (auth?.currentUser) await auth.signOut(); } catch(_){}
-    const keep = {};
-    for (let i=0; i<localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && (k.startsWith('deletedNotifIds_')||k.startsWith('readNotifIds_'))) keep[k] = localStorage.getItem(k);
-    }
-    localStorage.clear();
-    Object.entries(keep).forEach(([k,v]) => localStorage.setItem(k,v));
-    location.href = "index.html";
+    void LuatgtAccess.logoutStudent(activeStudent, auth, db, stopTestPage);
   }
 
   // ================================================================
@@ -3078,12 +3074,18 @@ const ExamPapers = (() => {
   // ================================================================
   function startTestSessionMonitor() {
     if (!IS_STUDENT || !db || !studentCode) return;
-    const studentId = localStorage.getItem('studentId') || studentCode;
-    const myToken = localStorage.getItem('sessionToken_' + studentId) || localStorage.getItem('sessionToken_' + studentCode);
-    if (!myToken) return;
-    UnsubManager.add('sessions', db.collection('sessions').doc(studentId).onSnapshot(snap => {
-      if (!snap.exists) return;
+    if (!activeStudent) return;
+    const { id: studentId, token: myToken } = activeStudent;
+    UnsubManager.add('sessions', db.collection('sessions').doc(studentId).onSnapshot({ includeMetadataChanges: true }, snap => {
+      if (accessEnded || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
       const serverToken = snap.data()?.token;
+      if (!serverToken) {
+        accessEnded = true;
+        LuatgtAccess.clearStudent(activeStudent);
+        stopTestPage(false);
+        location.replace('index.html');
+        return;
+      }
       if (serverToken && serverToken !== myToken) {
         if (examStartTime && !examSubmitted) {
           showAdminWarning('🔒 Tài khoản đã đăng nhập từ thiết bị khác. Hệ thống đang tự động nộp bài.');
@@ -3098,9 +3100,13 @@ const ExamPapers = (() => {
           UnsubManager.remove('sessions');
           let s = 5;
           const cdEl = document.getElementById('kickoutCountdown');
-          setInterval(() => {
+          const countdown = setInterval(() => {
             s--; if (cdEl) cdEl.textContent = s;
-            if (s <= 0) { localStorage.clear(); location.href = 'index.html'; }
+            if (s <= 0) {
+              clearInterval(countdown);
+              LuatgtAccess.clearStudent(activeStudent);
+              location.replace('index.html');
+            }
           }, 1000);
         }
       }
@@ -3116,7 +3122,8 @@ const ExamPapers = (() => {
         location.replace('index.html');
         return;
       }
-      await ensureAuth();
+      if (IS_STUDENT) UnsubManager.add('studentLogout', LuatgtAccess.watchStudentLogout(activeStudent, doLogout));
+      if (!db) initializeExamFirebase();
       maintenanceGate = LuatgtAccess.watch(db, ensureAuth, state => {
         if (LuatgtAccess.expired(activeStudent || activeGuest, state)) leaveTestForMaintenance();
       });

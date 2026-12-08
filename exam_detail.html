@@ -574,7 +574,7 @@ header{
 html{-webkit-text-size-adjust:100%;scroll-behavior:smooth;}
 body{-webkit-overflow-scrolling:touch;}
 </style>
-<script src="luatgt-access.js"></script>
+<script src="luatgt-access.js?v=20261208-login"></script>
 </head>
 <body onload="document.body.style.visibility='visible'">
 <div id="pageLoader">
@@ -917,6 +917,7 @@ function renderDetailPanel(r, container){
 // ================================================================
 let isKicked = false;
 let _historyPresence = null;
+const activeHistorySession = LuatgtAccess.studentSession();
 function kickOut(title, message, icon){
   if(isKicked) return; isKicked = true;
   if (resultsUnsub) resultsUnsub();
@@ -927,7 +928,15 @@ function kickOut(title, message, icon){
   document.getElementById('kickoutModal').classList.add('show');
   let s=5;
   const cd=document.getElementById('kickoutCountdown');
-  setInterval(()=>{ s--; if(cd)cd.textContent=s; if(s<=0){localStorage.clear();location.href='index.html';} },1000);
+  const countdown = setInterval(() => {
+    s--;
+    if (cd) cd.textContent = s;
+    if (s <= 0) {
+      clearInterval(countdown);
+      LuatgtAccess.clearStudent(activeHistorySession);
+      location.replace('index.html');
+    }
+  }, 1000);
 }
 
 async function startRealtimeListeners(){
@@ -951,7 +960,7 @@ async function startRealtimeListeners(){
 // INIT
 // ================================================================
 (async function init(){
-  const session = LuatgtAccess.studentSession();
+  const session = activeHistorySession;
   if (!session) {
     location.replace('index.html');
     return;
@@ -966,6 +975,15 @@ async function startRealtimeListeners(){
       _historyPresence?.stop(true);
       gate.stop();
     });
+  });
+  LuatgtAccess.watchStudentLogout(session, () => {
+    if (ended) return;
+    ended = true;
+    isKicked = true;
+    resultsUnsub?.();
+    _historyPresence?.stop(false);
+    gate.stop();
+    location.replace('index.html');
   });
   try {
     await gate.requireOpen();

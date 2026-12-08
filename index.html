@@ -123,7 +123,7 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none;}
  .qr-label{text-align:left;}
 }
 </style>
-<script src="luatgt-access.js"></script>
+<script src="luatgt-access.js?v=20261208-login"></script>
 </head>
 <body>
 <!-- BẢO TRÌ -->
@@ -449,18 +449,20 @@ let _tabBC = null;
     };
   } catch(e) {}
 })();
-function broadcastNewLogin(code) {
+function broadcastNewLogin(code, token) {
   if (!_tabBC) return;
-  try { _tabBC.postMessage({ type: 'NEW_LOGIN', code, ts: Date.now() }); } catch(_) {}
+  try { _tabBC.postMessage({ type: 'NEW_LOGIN', code, token, ts: Date.now() }); } catch(_) {}
 }
 function takeover_tab() {
   document.getElementById('tabKickedOverlay').classList.remove('show');
 }
-async function createSession(studentId, generation) {
+async function createSession(studentId, generation, attempt) {
   const token = generateSessionToken();
   const ref = db.collection('sessions').doc(studentId);
   return db.runTransaction(async transaction => {
+    checkLoginAttempt(attempt);
     const previous = await transaction.get(ref);
+    checkLoginAttempt(attempt);
     const activeAt = previous.data()?.lastActive?.toMillis?.() || 0;
     const previousActive = Boolean(previous.data()?.token) && Date.now() - activeAt < 300000;
     const stamp = firebase.firestore.FieldValue.serverTimestamp();
@@ -605,10 +607,15 @@ async function triggerChangePwFromLogin() {
     alert('Lỗi: ' + (e.message || e.code));
   }
 }
-window.onload = function(){
-  renderQR();
+document.addEventListener('DOMContentLoaded', () => {
   if (firebaseReady) watchLoginMaintenance();
-};
+  const feedback = sessionStorage.getItem('luatgtStudentPageError');
+  if (feedback) {
+    sessionStorage.removeItem('luatgtStudentPageError');
+    showError(escapeHtml(feedback));
+  }
+}, { once: true });
+window.addEventListener('load', renderQR, { once: true });
 // ================================================================
 // ĐĂNG NHẬP — PHÂN LOẠI
 // ================================================================
@@ -625,12 +632,18 @@ async function login(){
   } else {
     // Nhánh học viên: mã HV → doStudentLogin
     setLoading(true,'Đang xác thực học viên...');
-    try { await doStudentLogin(raw, pass); }
-    catch(e){
-      if (e.code === 'maintenance') showMaintenancePage();
-      else showError('⚠️ ' + escapeHtml(LuatgtAccess.message(e)));
+    const attempt = { active: true };
+    try {
+      await LuatgtAccess.withDeadline(
+        doStudentLogin(raw, pass, attempt), 14000, 'Đăng nhập chưa được máy chủ xác nhận. Vui lòng thử lại.'
+      );
+    } catch (err) {
+      if (err.code === 'maintenance') showMaintenancePage();
+      else showError('⚠️ ' + escapeHtml(LuatgtAccess.message(err)));
+    } finally {
+      attempt.active = false;
+      setLoading(false);
     }
-    finally{ setLoading(false); }
   }
 }
 // ================================================================
@@ -639,31 +652,42 @@ async function login(){
 async function findStudent(raw) {
   const input = raw.normalize('NFKC').trim();
   const students = db.collection('students');
-  const codes = [...new Set([input.toUpperCase(), input])];
-  if (!input.includes('/') && input !== '.' && input !== '..') {
-    for (const code of codes) {
-      const document = await students.doc(code).get({ source: 'server' });
-      if (document.exists) return { id: document.id, ...document.data(), docId: document.id };
-    }
+  const canonical = input.toUpperCase();
+  const canReadDocument = !input.includes('/') && input !== '.' && input !== '..';
+  if (canReadDocument) {
+    const document = await students.doc(canonical).get({ source: 'server' });
+    if (document.exists) return { id: document.id, ...document.data(), docId: document.id };
   }
-  const matchingCode = await students.where('code', 'in', codes).limit(2).get({ source: 'server' });
+  const codes = [...new Set([canonical, input, input.toLowerCase()])];
+  const [original, matchingCode] = await Promise.all([
+    canReadDocument && input !== canonical ? students.doc(input).get({ source: 'server' }) : null,
+    students.where('code', 'in', codes).limit(2).get({ source: 'server' })
+  ]);
+  if (original?.exists) return { id: original.id, ...original.data(), docId: original.id };
   if (matchingCode.size === 1) {
     const document = matchingCode.docs[0];
     return { id: document.id, ...document.data(), docId: document.id };
   }
+  if (matchingCode.size > 1) throw new Error('Có nhiều học viên khớp thông tin. Hãy kiểm tra mã học viên.');
   const normalizedName = await students.where('nameNorm', '==', normalize(input)).limit(2).get({ source: 'server' });
   const matches = normalizedName.empty
     ? await students.where('name', '==', input).limit(2).get({ source: 'server' })
     : normalizedName;
-  if (matchingCode.size > 1 || matches.size > 1) throw new Error('Có nhiều học viên khớp thông tin. Hãy nhập mã học viên.');
+  if (matches.size > 1) throw new Error('Có nhiều học viên khớp thông tin. Hãy nhập mã học viên.');
   const document = matches.docs[0];
   return document ? { id: document.id, ...document.data(), docId: document.id } : null;
 }
 
-async function doStudentLogin(raw, pass){
+function checkLoginAttempt(attempt) {
+  if (!attempt.active) throw new Error('Lần đăng nhập này đã hết thời gian chờ.');
+}
+
+async function doStudentLogin(raw, pass, attempt){
   if (!firebaseReady || !db) throw new Error('Firebase chưa sẵn sàng. Hãy thử lại.');
   await requireOpenLogin();
+  checkLoginAttempt(attempt);
   const st = await findStudent(raw);
+  checkLoginAttempt(attempt);
   if(!st){ showError('❌ Không tìm thấy học viên. Vui lòng kiểm tra lại <b>Mã học viên</b> đã được cấp.'); return; }
   if(st.status==='locked'){ showError('🔒 Tài khoản đã bị khóa. Liên hệ Quản trị viên.'); return; }
   
@@ -676,33 +700,34 @@ async function doStudentLogin(raw, pass){
   } else {
     ok = await isDefaultPass(pass);
   }
+  checkLoginAttempt(attempt);
   if(!ok){
     showError('❌ Sai mật khẩu. Vui lòng thử lại.');
     document.getElementById('password').value='';
     document.getElementById('password').focus(); return;
   }
   
+  const usingDefault = !st.passwordChanged && (missingPassword || await isDefaultPass(pass));
   const verified = await requireOpenLogin();
-  const session = await createSession(sid, verified.generation);
+  checkLoginAttempt(attempt);
+  const session = await createSession(sid, verified.generation, attempt);
   const current = await requireOpenLogin();
+  checkLoginAttempt(attempt);
   if (session.generation !== current.generation) {
     throw new Error('Phiên bị gián đoạn do bảo trì. Hãy đăng nhập lại.');
   }
   LuatgtAccess.rememberStudent(st, sid, session.token, session.generation);
-  broadcastNewLogin(st.code || sid);
+  broadcastNewLogin(st.code || sid, session.token);
   if (session.previousActive) document.getElementById('sessionWarning').classList.add('show');
 
   showSuccess('✅ Xin chào, <b>' + escapeHtml(st.name||st.code||sid) + '</b>!');
   // Kiểm tra mật khẩu mặc định qua hash — không so sánh plaintext
-  const usingDefault = missingPassword || await isDefaultPass(pass);
-  if(!st.passwordChanged && usingDefault){
+  if (usingDefault) {
     window._changePwSid = sid;
     window._changePwDocId = sid;  // Firestore doc ID thực
     document.getElementById('pwPromptModal').classList.add('show');
   } else {
-    setTimeout(() => {
-      if (LuatgtAccess.studentSession()?.token === session.token && !maintenanceGate.current.enabled) location.href = 'exam.html';
-    }, 700);
+    location.replace('exam.html');
   }
 }
 // ================================================================
