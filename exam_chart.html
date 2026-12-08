@@ -74,6 +74,7 @@ canvas{
  height:320px !important;
 }
 </style>
+<script src="luatgt-access.js"></script>
 </head>
 
 <body>
@@ -106,6 +107,7 @@ canvas{
 <!-- ===== FIREBASE ===== -->
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
 
 <script>
 /* ===== FIREBASE CONFIG ===== */
@@ -115,6 +117,7 @@ firebase.initializeApp({
  projectId: "thi-luat-giao-thong"
 });
 const db = firebase.firestore();
+const auth = firebase.auth();
 
 /* ===== LOGIN CHECK ===== */
 if(localStorage.getItem("userType") !== "student"){
@@ -134,19 +137,29 @@ function back(){
 }
 
 /* ===== LOAD DATA ===== */
-db.collection("exam_logs")
- .where("code","==",code)
- .get()
- .then(snapshot=>{
-  let total=0, pass=0, fail=0;
-
-  snapshot.forEach(doc=>{
-   total++;
-   doc.data().pass ? pass++ : fail++;
-  });
-
-  drawCharts(total, pass, fail);
- });
+async function initChartPage() {
+    const session = LuatgtAccess.studentSession();
+    if (!session) {
+        location.replace('index.html');
+        return;
+    }
+    let ended = false;
+    const gate = LuatgtAccess.watch(db, () => LuatgtAccess.ensureAuth(auth), state => {
+        if (ended || !LuatgtAccess.expired(session, state)) return;
+        ended = true;
+        LuatgtAccess.leave(session, auth, () => gate.stop());
+    });
+    try {
+        await gate.requireOpen();
+        const results = await db.collection('examResults').where('studentCode', '==', code).get();
+        if (ended) return;
+        const pass = results.docs.filter(document => document.data().passed === true).length;
+        drawCharts(results.size, pass, results.size - pass);
+    } catch (error) {
+        if (!ended) document.getElementById('studentTitle').textContent = LuatgtAccess.message(error);
+    }
+}
+void initChartPage();
 
 /* ===== DRAW CHARTS ===== */
 function drawCharts(total, pass, fail){

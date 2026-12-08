@@ -7,7 +7,7 @@
     const PUBLIC_PRACTICE_MODE = new URLSearchParams(location.search).get('onluyen') === '1';
     // AUTH GUARD
     (function () {
-      if (PUBLIC_PRACTICE_MODE) return;
+      if (PUBLIC_PRACTICE_MODE || new URLSearchParams(location.search).get('khach') === '1') return;
       var ut = localStorage.getItem('userType');
       if (ut !== 'student' && ut !== 'guest') {
         localStorage.setItem('redirectAfterLogin', 'test.html');
@@ -1526,9 +1526,10 @@ const ExamPapers = (() => {
     }
     .modal { padding-bottom: env(safe-area-inset-bottom); }
   </style>
+<script src="luatgt-access.js"></script>
 </head>
 
-<body onload="document.body.style.visibility='visible'">
+<body>
 
   <!-- HEADER -->
   <header>
@@ -1538,7 +1539,7 @@ const ExamPapers = (() => {
     </div>
     <div class="clock-box" id="liveClock">--:--:--</div>
     <div class="header-btns" id="headerBtns">
-      <button class="btn-header btn-back" onclick="location.href=PUBLIC_PRACTICE_MODE?'index.html':'exam.html'">⬅ Quay lại</button>
+      <button class="btn-header btn-back" onclick="location.href=IS_GUEST?'index.html':'exam.html'">⬅ Quay lại</button>
       <button class="btn-header btn-logout" onclick="showConfirmLogout()">Đăng xuất</button>
     </div>
   </header>
@@ -1551,8 +1552,9 @@ const ExamPapers = (() => {
       <div class="gb-left">
         <div class="gb-title">🎉 Xin chào, Khách viếng thăm!</div>
         <div class="guest-seq-card">
-          🏷️ Bạn là vị khách số&nbsp;<span id="guestSeqDisplay"><span class="seq-loading"></span></span>
+          🏷️ Bạn là vị khách số&nbsp;<span id="guestSeqDisplay"></span>
         </div>
+        <p id="guestPracticeVersion"></p>
         <table class="perm-table">
           <thead>
             <tr>
@@ -1927,7 +1929,13 @@ const ExamPapers = (() => {
   // ================================================================
   // AUTH INFO
   // ================================================================
-  const userType    = PUBLIC_PRACTICE_MODE ? "guest" : localStorage.getItem("userType");
+  const GUEST_MODE = PUBLIC_PRACTICE_MODE ? 'public' : 'demo';
+  const GUEST_ROUTE = PUBLIC_PRACTICE_MODE || new URLSearchParams(location.search).get('khach') === '1';
+  const userType = GUEST_ROUTE ? 'guest' : localStorage.getItem('userType');
+  const activeStudent = userType === 'student' ? LuatgtAccess.studentSession() : null;
+  let activeGuest = userType === 'guest' ? LuatgtAccess.guestVisit(GUEST_MODE) : null;
+  let maintenanceGate = null, accessEnded = false;
+
   const studentCode = localStorage.getItem("studentCode") || "";
   const studentName = localStorage.getItem("studentName") || "";
   const studentUnit = localStorage.getItem("studentUnit") || "";
@@ -1941,28 +1949,58 @@ const ExamPapers = (() => {
     throw new Error('REDIRECT');
   }
 
-  let anonymousAuthPromise = null;
-  let practiceAuthReady = null;
   async function ensureAuth() {
-    if (PUBLIC_PRACTICE_MODE && !auth) {
-      initializeExamFirebase();
-      if (auth) {
-        practiceAuthReady = new Promise((resolve, reject) => {
-          const unsubscribe = auth.onAuthStateChanged(() => {
-            unsubscribe();
-            resolve();
-          }, reject);
-        });
-      }
+    if (!auth) initializeExamFirebase();
+    return LuatgtAccess.ensureAuth(auth);
+  }
+
+  async function requireTestAccess() {
+    if (accessEnded) throw new Error('Phiên đã kết thúc.');
+    const state = await maintenanceGate.requireOpen();
+    if (LuatgtAccess.expired(activeStudent || activeGuest, state)) {
+      leaveTestForMaintenance();
+      throw new Error('Phiên đã kết thúc khi hệ thống bảo trì.');
     }
-    if (!auth) throw new Error("Auth chưa khởi tạo");
-    if (practiceAuthReady) await practiceAuthReady;
-    if (auth.currentUser) return auth.currentUser;
-    if (!anonymousAuthPromise) {
-      anonymousAuthPromise = auth.signInAnonymously().then(credential => credential.user)
-        .finally(() => { anonymousAuthPromise = null; });
-    }
-    return anonymousAuthPromise;
+    if (IS_GUEST && !activeGuest) throw new Error('Hãy bấm Thi thử để ghi nhận lượt.');
+    return state;
+  }
+
+  function leaveTestForMaintenance() {
+    if (accessEnded) return;
+    accessEnded = true;
+    examSubmitted = true;
+    clearInterval(timerInterval);
+    clearInterval(_waitCdInterval);
+    LuatgtAccess.leave(activeStudent, auth, () => {
+      UnsubManager.removeAll();
+      maintenanceGate?.stop();
+      _testPresence?.stop(true);
+    });
+  }
+
+  function showGuestEntry() {
+    const area = document.getElementById('loadingBox');
+    const button = document.createElement('button');
+    const status = document.createElement('p');
+    button.type = 'button';
+    button.className = 'mbtn-start';
+    button.textContent = 'Thi thử';
+    status.textContent = 'Bấm Thi thử để nhận số lượt và mở ngân hàng đề.';
+    area.replaceChildren(status, button);
+    button.onclick = async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      status.textContent = 'Đang ghi nhận lượt Thi thử...';
+      try {
+        const verified = await maintenanceGate.requireOpen();
+        activeGuest = await LuatgtAccess.startGuest(db, GUEST_MODE, verified.generation);
+        await requireTestAccess();
+        await setupUI();
+        await loadSets();
+      } catch (error) {
+        status.textContent = LuatgtAccess.message(error);
+      } finally { button.disabled = false; }
+    };
   }
 
   // ================================================================
@@ -1984,32 +2022,6 @@ const ExamPapers = (() => {
   // ================================================================
   // GUEST SEQUENTIAL NUMBER
   // ================================================================
-  async function assignGuestSequentialNumber() {
-    const el = document.getElementById("guestSeqDisplay");
-    const saved = localStorage.getItem("guestSeqNumber");
-    if (saved) { if(el) el.textContent = saved; return saved; }
-    try {
-      await ensureAuth();
-      const counterRef = db.collection("systemConfig").doc("guestCounter");
-      const newNum = await db.runTransaction(async (tx) => {
-        const doc = await tx.get(counterRef);
-        const current = doc.exists ? (doc.data().count || 0) : 0;
-        const next = current + 1;
-        tx.set(counterRef, { count: next }, { merge: true });
-        return next;
-      });
-      const formatted = String(newNum).padStart(4, "0");
-      localStorage.setItem("guestSeqNumber", formatted);
-      if(el) el.textContent = formatted;
-      return formatted;
-    } catch(e) {
-      const fb = String(Math.floor(Math.random() * 8999) + 1000);
-      localStorage.setItem("guestSeqNumber", fb);
-      if(el) el.textContent = fb;
-      return fb;
-    }
-  }
-
   // ================================================================
   // UI SETUP
   // ================================================================
@@ -2017,11 +2029,7 @@ const ExamPapers = (() => {
     if (IS_GUEST) {
       document.getElementById("guestBanner").style.display = "flex";
       document.getElementById("studentBanner").style.display = "none";
-      if (PUBLIC_PRACTICE_MODE) {
-        document.querySelector('#guestBanner .guest-seq-card').textContent = 'Ôn luyện công khai';
-      } else {
-        await assignGuestSequentialNumber();
-      }
+      document.getElementById('guestSeqDisplay').textContent = String(activeGuest?.number || '');
     } else {
       document.getElementById("guestBanner").style.display = "none";
       document.getElementById("studentBanner").style.display = "flex";
@@ -2048,7 +2056,8 @@ const ExamPapers = (() => {
   function showConfirmLogout() { document.getElementById("confirmLogoutModal").classList.add("show"); }
   function closeConfirmLogout() { document.getElementById("confirmLogoutModal").classList.remove("show"); }
   async function doLogout() {
-    if (PUBLIC_PRACTICE_MODE) {
+    if (IS_GUEST) {
+      LuatgtAccess.clearGuest();
       location.href = "index.html";
       return;
     }
@@ -2256,15 +2265,15 @@ const ExamPapers = (() => {
       const date = new Intl.DateTimeFormat('vi-VN', {
         dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh'
       }).format(new Date(data.publishedAt));
-      document.querySelector('#guestBanner .guest-seq-card').textContent =
-        (fromCache ? 'Bản ôn luyện đã tải · ' : 'Dữ liệu ôn luyện · ') + date;
+      document.getElementById('guestPracticeVersion').textContent =
+        (fromCache ? 'Bản đề đã tải · ' : 'Dữ liệu ôn luyện · ') + date;
     } catch (error) {
       document.getElementById('loadingBox').textContent = error.message || 'Chưa tải được dữ liệu ôn luyện.';
     }
   }
 
   function returnAfterPractice() {
-    if (PUBLIC_PRACTICE_MODE) location.reload();
+    if (IS_GUEST) location.reload();
     else location.href = 'exam.html';
   }
 
@@ -2374,6 +2383,7 @@ const ExamPapers = (() => {
     const msg = document.getElementById("startMsg");
     if (msg) msg.textContent = "Đang tải câu hỏi từ thư viện…";
     try {
+      await requireTestAccess();
       let latestSet = selectedSet;
       if (!PUBLIC_PRACTICE_MODE) {
         await ensureAuth();
@@ -2390,6 +2400,7 @@ const ExamPapers = (() => {
         }
       }
       const prepared = await prepareExamAttempt(latestSet, 19, requestedPaper);
+      await requireTestAccess();
       startExamAttempt(prepared);
       if (IS_STUDENT) startExamPresence();
       closeModal();
@@ -3101,67 +3112,39 @@ const ExamPapers = (() => {
   // ================================================================
   document.addEventListener("DOMContentLoaded", async () => {
     try {
-      if (IS_STUDENT && studentCode) {
-        const studentId = localStorage.getItem('studentId') || studentCode;
-        const _tok = localStorage.getItem('sessionToken_' + studentId) || localStorage.getItem('sessionToken_' + studentCode);
-        if (!_tok) {
-          localStorage.removeItem('userType');
-          localStorage.removeItem('studentCode');
-          location.replace('index.html');
-          return;
-        }
+      if (IS_STUDENT && !activeStudent) {
+        location.replace('index.html');
+        return;
       }
+      await ensureAuth();
+      maintenanceGate = LuatgtAccess.watch(db, ensureAuth, state => {
+        if (LuatgtAccess.expired(activeStudent || activeGuest, state)) leaveTestForMaintenance();
+      });
+      await maintenanceGate.requireOpen();
+      if (accessEnded) return;
+      if (IS_GUEST && !activeGuest) {
+        showGuestEntry();
+        return;
+      }
+      await requireTestAccess();
       await setupUI();
-      if (IS_STUDENT && db && studentCode) {
-        await ensureAuth();
+      if (IS_STUDENT && studentCode) {
         startTestPresence();
         startTestSessionMonitor();
       }
       const roomId = IS_STUDENT ? new URLSearchParams(location.search).get('roomId') : null;
       if (roomId) await checkRoomWaiting(roomId);
       else await loadSets();
-
-      if (!PUBLIC_PRACTICE_MODE && IS_GUEST && db) {
-        try {
-          await ensureAuth();
-          const maintDoc = await db.collection('systemConfig').doc('maintenance').get();
-          if (maintDoc.exists && maintDoc.data()?.enabled) {
-            localStorage.removeItem('userType');
-            localStorage.removeItem('guestSeqNumber');
-            location.replace('index.html');
-            return;
-          }
-        } catch(_) {}
-
-        UnsubManager.add('maintenance', db.collection('systemConfig').doc('maintenance').onSnapshot(snap => {
-          if (snap.exists && snap.data()?.enabled) {
-            localStorage.removeItem('userType');
-            localStorage.removeItem('guestSeqNumber');
-            location.replace('index.html');
-          }
-        }, () => {}));
-
-        try {
-          const ctrDoc = await db.collection('systemConfig').doc('guestCounter').get();
-          const serverCount = ctrDoc.exists ? (ctrDoc.data()?.count || 0) : 0;
-          const savedSeq = localStorage.getItem('guestSeqNumber');
-          if (savedSeq && serverCount === 0) {
-            localStorage.removeItem('guestSeqNumber');
-          }
-        } catch(_) {}
-      }
-
-    } catch(e) {
-      console.error("Init error:", e);
-      const lb = document.getElementById("loadingBox");
-      if(lb) lb.innerHTML = `<p>❌ Lỗi khởi tạo: ${esc(e.message||e)}</p>`;
+    } catch (error) {
+      if (!accessEnded) document.getElementById('loadingBox').textContent = LuatgtAccess.message(error);
+    } finally {
+      if (!accessEnded) document.body.style.visibility = 'visible';
     }
-    document.body.style.visibility = "visible";
   });
 
   // ─── CẢNH BÁO ADMIN ────────────────────────────────────────────
   (function() {
-    if (PUBLIC_PRACTICE_MODE) return;
+    if (!IS_STUDENT) return;
     function waitForDB(cb, n) {
       n = n || 0;
       if (typeof db !== 'undefined' && db) { cb(); }
@@ -3333,6 +3316,7 @@ const ExamPapers = (() => {
       const fixedPaperNumber = Number(room.fixedPaperNumber ?? 0);
       if (!Number.isSafeInteger(fixedPaperNumber) || fixedPaperNumber < 0) throw new Error('Mã đề cố định của phòng chưa hợp lệ.');
       const prepared = await prepareExamAttempt(set, 45, fixedPaperNumber);
+      await requireTestAccess();
       if (_waitRoomFailed) return;
       if (getRoomEntryStatus(_waitRoomData) !== 'open' || _waitRoomData.setCode !== setCode ||
           (_waitRoomData.fixedPaperNumber ?? 0) !== (room.fixedPaperNumber ?? 0)) return;

@@ -574,6 +574,7 @@ header{
 html{-webkit-text-size-adjust:100%;scroll-behavior:smooth;}
 body{-webkit-overflow-scrolling:touch;}
 </style>
+<script src="luatgt-access.js"></script>
 </head>
 <body onload="document.body.style.visibility='visible'">
 <div id="pageLoader">
@@ -674,13 +675,7 @@ if (userType !== 'student' || !studentCode) location.href = 'index.html';
 let _authUser = null;
 
 async function ensureAuth() {
-  if (!auth) throw new Error('Auth chưa sẵn sàng');
-  if (auth.currentUser) { _authUser = auth.currentUser; return _authUser; }
-  // Thử restore từ localStorage
-  const savedUid = localStorage.getItem('_anonUid');
-  const cred = await auth.signInAnonymously();
-  _authUser = cred.user;
-  console.log('✅ Anonymous auth OK:', _authUser.uid);
+  _authUser = await LuatgtAccess.ensureAuth(auth);
   return _authUser;
 }
 
@@ -944,12 +939,6 @@ async function startRealtimeListeners(){
         kickOut('🔒 Tài khoản bị khóa','Tài khoản bị Quản trị viên vô hiệu hóa.','🔒');
     },e=>console.warn('Student watch:',e.code));
 
-    // Giám sát bảo trì
-    db.collection('systemConfig').doc('maintenance').onSnapshot(doc=>{
-      if(doc.exists&&doc.data().enabled===true)
-        kickOut('🔧 Hệ thống bảo trì','Hệ thống đang được nâng cấp.','🔧');
-    },e=>console.warn('Maint watch:',e.code));
-
     if (!isKicked) {
       _historyPresence = createStudentPresence(db, {
         code: studentCode, getName: () => studentName, initialActivity: 'history'
@@ -962,8 +951,32 @@ async function startRealtimeListeners(){
 // INIT
 // ================================================================
 (async function init(){
-  await loadData();
-  await startRealtimeListeners();
+  const session = LuatgtAccess.studentSession();
+  if (!session) {
+    location.replace('index.html');
+    return;
+  }
+  let ended = false;
+  const gate = LuatgtAccess.watch(db, ensureAuth, state => {
+    if (ended || !LuatgtAccess.expired(session, state)) return;
+    ended = true;
+    isKicked = true;
+    LuatgtAccess.leave(session, auth, () => {
+      resultsUnsub?.();
+      _historyPresence?.stop(true);
+      gate.stop();
+    });
+  });
+  try {
+    await gate.requireOpen();
+    if (!ended) await loadData();
+    if (!ended) await startRealtimeListeners();
+  } catch (error) {
+    if (!ended) {
+      alert(LuatgtAccess.message(error));
+      location.replace('index.html');
+    }
+  }
 })();
 </script>
 </body>

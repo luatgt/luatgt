@@ -1865,6 +1865,7 @@ const LIVE_MONITOR_CSS = `
 .grading-rule-table col:nth-child(4) { width:16%; }
 </style>
 
+<script src="luatgt-access.js"></script>
 </head>
 
     
@@ -7116,6 +7117,14 @@ async function loadStudentsFromDB() {
 
 let practiceExportLoad = 0;
 
+function markPracticePublication() {
+    db.collection('systemConfig').doc('publicPracticeRelease').set({
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    }, { merge: true }).catch(error => {
+        showToast('Nội dung đã lưu. Chưa gửi được lịch công bố JSON. ' + LuatgtAccess.message(error), 'warning', 6500);
+    });
+}
+
 function requirePracticeExportAdmin() {
     const user = auth.currentUser;
     if (!user || !ADMIN_EMAILS.includes(user.email)) {
@@ -9143,7 +9152,7 @@ async function toggleSetStatus(code, newStatus) {
 
         if (s) s.status = newStatus;
 
-        showToast('Đã cập nhật trạng thái', 'success');
+        markPracticePublication(); showToast('Đã cập nhật trạng thái', 'success');
 
         loadQuestionSets(); loadDashboard();
 
@@ -9421,7 +9430,7 @@ async function saveNewQuestionSet() {
 
         allQuestionSets.unshift({ ...setData, createdAt: new Date() });
 
-        showToast('Tạo bộ đề thành công!', 'success');
+        markPracticePublication(); showToast('Tạo bộ đề thành công!', 'success');
 
         backToQuestionSets(); loadQuestionSets(); loadDashboard();
 
@@ -9465,7 +9474,7 @@ async function deleteSet(code) {
 
         allQuestionSets = allQuestionSets.filter(x => x.code !== code);
 
-        showToast('Đã xóa bộ đề!', 'success');
+        markPracticePublication(); showToast('Đã xóa bộ đề!', 'success');
 
         loadQuestionSets(); loadDashboard();
 
@@ -9604,7 +9613,7 @@ async function createFixedPapers() {
         }
         const range = result.first === result.last ? ExamPapers.label(result.first)
             : `${ExamPapers.label(result.first)} đến ${ExamPapers.label(result.last)}`;
-        showToast(`Đã lưu ${range}.`, 'success');
+        markPracticePublication(); showToast(`Đã lưu ${range}.`, 'success');
     } catch (error) {
         const retry = pendingFixedPaperGenerations.has(setId);
         const status = document.getElementById('fixedPaperStatus');
@@ -10037,7 +10046,7 @@ async function saveLietQuestions() {
         }
 
         _allQuestionsCache = null;
-        showToast('Đã lưu câu hỏi liệt!', 'success');
+        markPracticePublication(); showToast('Đã lưu câu hỏi liệt!', 'success');
 
         pendingLietQuestions = [];
 
@@ -10113,7 +10122,7 @@ async function saveQuestionSetConfig() {
         };
         await ref.update(updateData);
         Object.assign(s, updateData);
-        showToast('Lưu cấu hình thành công!', 'success');
+        markPracticePublication(); showToast('Lưu cấu hình thành công!', 'success');
         backToQuestionSets();
     } catch (error) {
         showToast('Lỗi: ' + error.message, 'error');
@@ -10646,6 +10655,7 @@ function processQuestionExcelImport() {
 
             const criticalCount = importedCritical ? `, gồm ${importedCritical} câu điểm liệt` : '';
             const skipped = errors ? ` Bỏ qua ${errors} dòng có dữ liệu chưa hợp lệ.` : '';
+            markPracticePublication();
             showToast(`Đã nhập ${imported} câu hỏi${criticalCount}.${skipped}`, errors ? 'warning' : 'success');
 
         } catch (error) { showToast('Lỗi đọc file: ' + error.message, 'error'); }
@@ -10819,7 +10829,7 @@ async function saveAndClose() {
         }
 
         _allQuestionsCache = null;
-        showToast('Đã lưu câu hỏi thành công!', 'success');
+        markPracticePublication(); showToast('Đã lưu câu hỏi thành công!', 'success');
 
         tempQuestions = [];
 
@@ -10985,6 +10995,7 @@ async function saveSelectedQuestionFlags(isLiet) {
     } catch (error) {
         showToast(`Đã lưu ${saved} câu. Các câu chưa lưu vẫn được chọn để thử lại. ${error.message}`, 'error');
     } finally {
+        if (saved) markPracticePublication();
         if ((saved || skipped) && currentViewSetCode === code) await loadQuestionsForSet(code);
         savingQuestionFlags = false;
         if (currentViewSetCode === code) renderViewQuestions();
@@ -11297,7 +11308,7 @@ async function saveEditedQuestion() {
         closeModal('editQuestionModal');
         renderViewQuestions();
     }
-    showToast('Đã cập nhật câu hỏi!', 'success');
+    markPracticePublication(); showToast('Đã cập nhật câu hỏi!', 'success');
 }
 
 async function confirmDeleteQuestion(docId, num) {
@@ -11316,7 +11327,7 @@ async function confirmDeleteQuestion(docId, num) {
         selectedViewQuestions.delete(docId);
         allViewQuestions = allViewQuestions.filter(x => x.docId !== docId);
 
-        renderViewQuestions(); showToast('Đã xóa câu hỏi!', 'success');
+        renderViewQuestions(); markPracticePublication(); showToast('Đã xóa câu hỏi!', 'success');
 
     } catch (e) { showToast('Lỗi: ' + e.message, 'error'); } finally { hideLoading(); }
 
@@ -13446,85 +13457,62 @@ async function syncSystem() {
 
 }
 
-async function loadMaintenanceState() {
+let adminMaintenanceGate = null;
+let maintenanceSaving = false;
+let maintenanceSlow = false;
 
-    let enabled = false, data = null;
-
-    try {
-
-        const doc = await db.collection('systemConfig').doc('maintenance').get();
-
-        if (doc.exists) { enabled = !!doc.data().enabled; data = doc.data(); }
-
-    } catch (e) {
-
-        const local = localStorage.getItem('maintenanceMode');
-
-        if (local) { try { const parsed = JSON.parse(local); enabled = !!parsed.enabled; data = parsed; } catch (_) {} }
-
+function loadMaintenanceState() {
+    if (!adminMaintenanceGate) {
+        adminMaintenanceGate = LuatgtAccess.watch(db, () => LuatgtAccess.ensureAuth(auth), updateMaintenanceUI);
     }
-
-    updateMaintenanceUI(enabled, data);
-
+    updateMaintenanceUI(adminMaintenanceGate.current);
 }
 
-function updateMaintenanceUI(enabled, data) {
-
-    const btnEnable = document.getElementById('btnEnableMaintenance');
-
-    const btnDisable = document.getElementById('btnDisableMaintenance');
-
-    const statusText = document.getElementById('maintenanceStatusText');
-
+function updateMaintenanceUI(state) {
+    const enable = document.getElementById('btnEnableMaintenance');
+    const disable = document.getElementById('btnDisableMaintenance');
+    const text = document.getElementById('maintenanceStatusText');
     const banner = document.getElementById('maintenanceBanner');
-
-    
-
-    if (btnEnable) btnEnable.style.display = enabled ? 'none' : 'inline-flex';
-
-    if (btnDisable) btnDisable.style.display = enabled ? 'inline-flex' : 'none';
-
-    if (statusText) statusText.innerHTML = enabled ? '<span style="color:var(--danger);font-weight:700;">Đang bảo trì</span>' : '<span style="color:var(--success);">Hệ thống hoạt động bình thường</span>';
-
-    if (banner) banner.classList.toggle('show', !!enabled);
-
+    enable.style.display = state.enabled ? 'none' : 'inline-flex';
+    disable.style.display = state.enabled ? 'inline-flex' : 'none';
+    enable.disabled = disable.disabled = !state.ready || maintenanceSaving;
+    banner.classList.toggle('show', state.enabled);
+    if (maintenanceSaving) {
+        text.textContent = maintenanceSlow ? 'Máy chủ phản hồi chậm. Đang chờ xác nhận.' : 'Đang cập nhật trạng thái...';
+    } else if (state.ready) {
+        text.textContent = state.enabled ? 'Đang bảo trì' : 'Hệ thống hoạt động bình thường';
+    } else {
+        text.textContent = state.error ? LuatgtAccess.message(state.error) : 'Đang xác nhận trạng thái từ máy chủ...';
+    }
 }
 
-async function enableMaintenanceMode() {
-
-    const ok = await showConfirm('Bật chế độ bảo trì', 'Khi bật bảo trì, người dùng sẽ thấy trang bảo trì.', '⚠');
-
-    if (!ok) return;
-
-    showLoading('Đang bật...');
-
+async function changeMaintenance(enabled) {
+    loadMaintenanceState();
+    if (maintenanceSaving || !adminMaintenanceGate.current.ready) return;
+    maintenanceSaving = true;
+    maintenanceSlow = false;
+    updateMaintenanceUI(adminMaintenanceGate.current);
+    let timer;
     try {
-
-        await db.collection('systemConfig').doc('maintenance').set({ enabled: true, enabledAt: firebase.firestore.FieldValue.serverTimestamp() });
-
-        localStorage.setItem('maintenanceMode', JSON.stringify({ enabled: true }));
-
-        await loadMaintenanceState(); showToast('Đã bật chế độ bảo trì', 'warning');
-
-    } catch (e) { showToast('Lỗi: ' + e.message, 'error'); } finally { hideLoading(); }
-
+        if (enabled && !await showConfirm('Bật chế độ bảo trì',
+            'Các phiên học viên và khách đang mở sẽ bị kết thúc.', '⚠')) return;
+        timer = setTimeout(() => {
+            maintenanceSlow = true;
+            updateMaintenanceUI(adminMaintenanceGate.current);
+        }, 4000);
+        await LuatgtAccess.setMaintenance(db, enabled);
+        showToast(enabled ? 'Đã bật bảo trì' : 'Đã tắt bảo trì', enabled ? 'warning' : 'success');
+    } catch (error) {
+        showToast(LuatgtAccess.message(error), 'error', 7000);
+    } finally {
+        clearTimeout(timer);
+        maintenanceSaving = false;
+        updateMaintenanceUI(adminMaintenanceGate.current);
+    }
 }
 
-async function disableMaintenanceMode() {
-
-    showLoading('Đang tắt...');
-
-    try {
-
-        await db.collection('systemConfig').doc('maintenance').set({ enabled: false });
-
-        localStorage.setItem('maintenanceMode', JSON.stringify({ enabled: false }));
-
-        await loadMaintenanceState(); showToast('Đã tắt chế độ bảo trì', 'success');
-
-    } catch (e) { showToast('Lỗi: ' + e.message, 'error'); } finally { hideLoading(); }
-
-}
+function enableMaintenanceMode() { return changeMaintenance(true); }
+function disableMaintenanceMode() { return changeMaintenance(false); }
 
 // Admin Password Management
 
@@ -14426,8 +14414,7 @@ async function initializeSystem() {
         await Promise.all([
             loadStudentsFromDB(),
             loadQuestionSetsFromDB(),
-            loadNotificationsFromDB(),
-            loadMaintenanceState()
+            loadNotificationsFromDB()
         ]);
 
         startPresenceListener();
@@ -14494,37 +14481,7 @@ window.onload = async function () {
 
     }
 
-    // ── Bước 2: Kiểm tra bảo trì (admin luôn được vào) ──────────
-
-    let isMaintenanceOn = false;
-
-    try {
-
-        let maintDoc;
-        try { maintDoc = await db.collection('systemConfig').doc('maintenance').get({ source: 'cache' }); }
-        catch(_) { maintDoc = await db.collection('systemConfig').doc('maintenance').get(); }
-
-        if (maintDoc.exists && maintDoc.data().enabled) isMaintenanceOn = true;
-
-    } catch (_) {
-
-        try {
-
-            const local = JSON.parse(localStorage.getItem('maintenanceMode') || '{}');
-
-            if (local.enabled) isMaintenanceOn = true;
-
-        } catch (_) {}
-
-    }
-
-    if (isMaintenanceOn) {
-
-        const banner = document.getElementById('maintenanceBanner');
-
-        if (banner) banner.classList.add('show');
-
-    }
+    loadMaintenanceState();
 
     // ── Bước 3+4 song song: UI render + Auth+Firebase đồng thời ──
     // UI không cần đợi Firebase → render ngay từ localStorage

@@ -123,6 +123,7 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none;}
  .qr-label{text-align:left;}
 }
 </style>
+<script src="luatgt-access.js"></script>
 </head>
 <body>
 <!-- BẢO TRÌ -->
@@ -134,7 +135,7 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none;}
   </div>
   <h1>Hệ thống đang bảo trì</h1>
   <p>Chúng tôi đang tiến hành nâng cấp hệ thống.<br>Vui lòng quay lại sau.</p>
-  <button class="maint-back-btn" onclick="hideMaintenancePage()">← Quay lại trang đăng nhập</button>
+  <button class="maint-back-btn" onclick="hideMaintenancePage()">← Trang đăng nhập quản trị</button>
 </div>
 <!-- MODAL NHẮC ĐỔI MẬT KHẨU -->
 <div class="modal-overlay" id="pwPromptModal">
@@ -378,42 +379,44 @@ function simpleHash_LEGACY(s) {
   return 'h_' + Math.abs(h).toString(36);
 }
 async function verifyPassword(input, stored) {
-  if (!stored) return false;
-  if (stored.startsWith('h2_')) return (await secureHash(input)) === stored;
-  if (stored.startsWith('h_')) return simpleHash_LEGACY(input) === stored;
-  return false;
+  if (typeof stored !== 'string' && typeof stored !== 'number') return false;
+  const value = String(stored);
+  if (/^h2_[a-f0-9]{64}$/i.test(value)) return (await secureHash(input)) === value.toLowerCase();
+  if (/^h_[a-z0-9]+$/i.test(value)) return simpleHash_LEGACY(input) === value.toLowerCase();
+  return value.length > 0 && input === value;
 }
 // ================================================================
 // ANONYMOUS AUTH
 // ================================================================
-let _anonPromise = null;
-async function ensureAuth() {
-  if (!auth) throw new Error('Auth chưa sẵn sàng');
-  if (auth.currentUser) return auth.currentUser;
-  if (_anonPromise) return _anonPromise;
-  _anonPromise = auth.signInAnonymously()
-    .then(c => { _anonPromise = null; return c.user; })
-    .catch(e => { _anonPromise = null; throw e; });
-  return _anonPromise;
+let maintenanceGate = null;
+function ensureAuth() { return LuatgtAccess.ensureAuth(auth); }
+
+function watchLoginMaintenance() {
+  if (!maintenanceGate) {
+    maintenanceGate = LuatgtAccess.watch(db, ensureAuth, state => {
+      if (!state.ready) return;
+      const session = LuatgtAccess.studentSession();
+      if (LuatgtAccess.expired(session, state)) LuatgtAccess.clearStudent(session);
+      if (state.enabled) {
+        LuatgtAccess.clearGuest();
+        for (const id of ['pwPromptModal', 'changePwModal', 'tabKickedOverlay']) {
+          document.getElementById(id)?.classList.remove('show');
+        }
+        showMaintenancePage();
+      } else {
+        hideMaintenancePage();
+        if (new URLSearchParams(location.search).has('maintenance')) {
+          history.replaceState(null, '', 'index.html');
+          showError('Phiên trước đã kết thúc khi hệ thống bảo trì. Bạn có thể đăng nhập lại.');
+        }
+      }
+    });
+  }
+  return maintenanceGate;
 }
-// ================================================================
-// CACHE BẢO TRÌ
-// ================================================================
-let _maintCache = null, _maintCacheTime = 0;
-const MAINT_TTL = 60000;
-async function checkMaintenanceMode() {
-  const now = Date.now();
-  if (_maintCache !== null && (now - _maintCacheTime) < MAINT_TTL) return _maintCache;
-  if (!firebaseReady || !db) return false;
-  try {
-    await ensureAuth();
-    const d = await db.collection('systemConfig').doc('maintenance').get();
-    _maintCache = d.exists && !!d.data().enabled;
-    _maintCacheTime = now;
-    return _maintCache;
-  } catch(e) { return false; }
-}
-function clearMaintenanceCache() { _maintCache = null; _maintCacheTime = 0; }
+
+async function requireOpenLogin() { return watchLoginMaintenance().requireOpen(); }
+
 // ================================================================
 // RATE LIMIT ADMIN
 // ================================================================
@@ -453,39 +456,20 @@ function broadcastNewLogin(code) {
 function takeover_tab() {
   document.getElementById('tabKickedOverlay').classList.remove('show');
 }
-async function createSession(studentCode) {
+async function createSession(studentId, generation) {
   const token = generateSessionToken();
-  const sessionData = {
-    token,
-    deviceInfo: navigator.userAgent.substring(0, 100),
-    loginAt: firebase.firestore.FieldValue.serverTimestamp(),
-    lastActive: firebase.firestore.FieldValue.serverTimestamp()
-  };
-  try {
-    await db.collection('sessions').doc(studentCode).set(sessionData);
-    // Lưu cả 2 để exam.html có thể đọc từ localStorage hoặc sessionStorage
-    localStorage.setItem('sessionToken_' + studentCode, token);
-    sessionStorage.setItem('sessionToken_' + studentCode, token);
-    return token;
-  } catch(e) {
-    console.warn('Không thể tạo session:', e.message);
-    return token;
-  }
-}
-async function checkExistingSession(studentCode) {
-  try {
-    const doc = await db.collection('sessions').doc(studentCode).get();
-    if (!doc.exists) return false;
-    const data = doc.data();
-    if (!data.token) return false;
-    // Kiểm tra session có còn active không (5 phút không heartbeat = hết)
-    const lastActive = data.lastActive?.toDate ? data.lastActive.toDate() : new Date(0);
-    const diff = Date.now() - lastActive.getTime();
-    if (diff > 5 * 60 * 1000) return false; // Quá 5 phút = session cũ
-    return true;
-  } catch(e) {
-    return false;
-  }
+  const ref = db.collection('sessions').doc(studentId);
+  return db.runTransaction(async transaction => {
+    const previous = await transaction.get(ref);
+    const activeAt = previous.data()?.lastActive?.toMillis?.() || 0;
+    const previousActive = Boolean(previous.data()?.token) && Date.now() - activeAt < 300000;
+    const stamp = firebase.firestore.FieldValue.serverTimestamp();
+    transaction.set(ref, {
+      token, deviceInfo: navigator.userAgent.substring(0, 100),
+      loginAt: stamp, lastActive: stamp, maintenanceGeneration: generation
+    });
+    return { token, generation, previousActive };
+  });
 }
 // ================================================================
 // NHẬN DẠNG LOẠI TÀI KHOẢN
@@ -621,27 +605,15 @@ async function triggerChangePwFromLogin() {
     alert('Lỗi: ' + (e.message || e.code));
   }
 }
-window.onload = async function(){
-  // ── Trang đăng nhập: luôn xóa session cũ, không tự động redirect
-  // Người dùng phải đăng nhập lại để đảm bảo bảo mật
-  localStorage.removeItem('userType');
-  localStorage.removeItem('studentCode');
-  localStorage.removeItem('studentName');
-  localStorage.removeItem('studentUnit');
-  localStorage.removeItem('studentObject');
-  localStorage.removeItem('studentCourse');
-  localStorage.removeItem('adminName');
-  // Pre-auth anonymous (cần để đọc Firestore trước khi đăng nhập)
-  ensureAuth().catch(e => console.warn('Pre-auth:', e.code));
-  // Kiểm tra bảo trì
-  try { if (await checkMaintenanceMode()) { showMaintenancePage(); return; } } catch(_) {}
-  // Render QR
+window.onload = function(){
   renderQR();
+  if (firebaseReady) watchLoginMaintenance();
 };
 // ================================================================
 // ĐĂNG NHẬP — PHÂN LOẠI
 // ================================================================
 async function login(){
+  if (document.getElementById('loginBtn').disabled) return;
   hideError();
   const raw = document.getElementById('loginInput').value.trim();
   const pass = document.getElementById('password').value;
@@ -655,9 +627,8 @@ async function login(){
     setLoading(true,'Đang xác thực học viên...');
     try { await doStudentLogin(raw, pass); }
     catch(e){
-      if(e.code==='permission-denied') showError('🚫 Lỗi quyền truy cập. Thử lại hoặc liên hệ quản trị viên.');
-      else if(e.code==='unavailable') showError('⚠️ Máy chủ không phản hồi. Vui lòng thử lại.');
-      else showError('❌ Lỗi: ' + escapeHtml(e.message));
+      if (e.code === 'maintenance') showMaintenancePage();
+      else showError('⚠️ ' + escapeHtml(LuatgtAccess.message(e)));
     }
     finally{ setLoading(false); }
   }
@@ -665,59 +636,42 @@ async function login(){
 // ================================================================
 // ĐĂNG NHẬP HỌC VIÊN
 // ================================================================
-async function doStudentLogin(raw, pass){
-  if(!firebaseReady||!db){ showError('⚠️ Firebase chưa sẵn sàng. Tải lại trang.'); return; }
-  try{ await ensureAuth(); }
-  catch(e){
-    if(e.code==='auth/operation-not-allowed')
-      showError('⚠️ Cấu hình lỗi: Anonymous Auth chưa được bật.');
-    else showError('⚠️ Không thể kết nối máy chủ xác thực.');
-    return;
-  }
-  
-  const searchStr = normalize(raw);
-  let st = null, sid = null;
-
-  // ── Tìm SONG SONG code field + doc ID (nhanh gấp 2 lần) ───────
-  try {
-    const [codeSnap, docSnap] = await Promise.all([
-      db.collection('students').where('code','==',raw.trim()).limit(1).get(),
-      db.collection('students').doc(raw.trim()).get()
-    ]);
-    if (!codeSnap.empty) {
-      const d = codeSnap.docs[0]; st = {id:d.id,...d.data()}; sid = d.id;
-    } else if (docSnap.exists) {
-      st = {id:docSnap.id,...docSnap.data()}; sid = docSnap.id;
+async function findStudent(raw) {
+  const input = raw.normalize('NFKC').trim();
+  const students = db.collection('students');
+  const codes = [...new Set([input.toUpperCase(), input])];
+  if (!input.includes('/') && input !== '.' && input !== '..') {
+    for (const code of codes) {
+      const document = await students.doc(code).get({ source: 'server' });
+      if (document.exists) return { id: document.id, ...document.data(), docId: document.id };
     }
-  } catch(e) { if(e.code==='permission-denied') throw e; }
-
-  // 3) Tìm theo nameNorm
-  if(!st){
-    try{
-      const snap = await db.collection('students').where('nameNorm','==',searchStr).limit(1).get();
-      if(!snap.empty){ const d=snap.docs[0]; st={id:d.id,...d.data()}; sid=d.id; }
-    }catch(e){ if(e.code==='permission-denied') throw e; }
   }
-  
-  // 4) Fallback scan — tìm rộng khi code/nameNorm không khớp chính xác
-  if(!st){
-    try{
-      const snap = await db.collection('students').limit(500).get();
-      for(const d of snap.docs){
-        const data=d.data();
-        if(normalize(data.code||d.id)===searchStr || normalize(data.name||'')===searchStr){
-          st={id:d.id,...data}; sid=d.id; break;
-        }
-      }
-    }catch(e){ if(e.code==='permission-denied') throw e; }
+  const matchingCode = await students.where('code', 'in', codes).limit(2).get({ source: 'server' });
+  if (matchingCode.size === 1) {
+    const document = matchingCode.docs[0];
+    return { id: document.id, ...document.data(), docId: document.id };
   }
+  const normalizedName = await students.where('nameNorm', '==', normalize(input)).limit(2).get({ source: 'server' });
+  const matches = normalizedName.empty
+    ? await students.where('name', '==', input).limit(2).get({ source: 'server' })
+    : normalizedName;
+  if (matchingCode.size > 1 || matches.size > 1) throw new Error('Có nhiều học viên khớp thông tin. Hãy nhập mã học viên.');
+  const document = matches.docs[0];
+  return document ? { id: document.id, ...document.data(), docId: document.id } : null;
+}
 
+async function doStudentLogin(raw, pass){
+  if (!firebaseReady || !db) throw new Error('Firebase chưa sẵn sàng. Hãy thử lại.');
+  await requireOpenLogin();
+  const st = await findStudent(raw);
   if(!st){ showError('❌ Không tìm thấy học viên. Vui lòng kiểm tra lại <b>Mã học viên</b> đã được cấp.'); return; }
   if(st.status==='locked'){ showError('🔒 Tài khoản đã bị khóa. Liên hệ Quản trị viên.'); return; }
   
-  const storedHash = st.password||'';
+  const sid = st.docId;
+  const storedHash = st.password ?? '';
+  const missingPassword = storedHash === '';
   let ok = false;
-  if (storedHash) {
+  if (!missingPassword) {
     ok = await verifyPassword(pass, storedHash);
   } else {
     ok = await isDefaultPass(pass);
@@ -728,45 +682,27 @@ async function doStudentLogin(raw, pass){
     document.getElementById('password').focus(); return;
   }
   
-  if(await checkMaintenanceMode()){ showMaintenancePage(); return; }
-  
-  // Kiểm tra session đang hoạt động (1 thiết bị)
-  const hasActiveSession = await checkExistingSession(sid);
-  if (hasActiveSession) {
-    const sw = document.getElementById('sessionWarning');
-    sw.innerHTML = '⚠️ Tài khoản đang đăng nhập ở thiết bị khác. Đăng nhập tại đây sẽ kết thúc phiên đó. '
-      + '<b>Nếu không phải bạn → đổi mật khẩu ngay!</b>';
-    sw.classList.add('show');
+  const verified = await requireOpenLogin();
+  const session = await createSession(sid, verified.generation);
+  const current = await requireOpenLogin();
+  if (session.generation !== current.generation) {
+    throw new Error('Phiên bị gián đoạn do bảo trì. Hãy đăng nhập lại.');
   }
-  
-  // Tạo session mới (kick thiết bị/tab cũ)
-  const _sessionToken = await createSession(sid);
-  // Đảm bảo token có thể tìm theo cả doc ID lẫn display code
-  if (_sessionToken && (st.code !== sid)) {
-    localStorage.setItem('sessionToken_' + (st.code || sid), _sessionToken);
-    sessionStorage.setItem('sessionToken_' + (st.code || sid), _sessionToken);
-  }
-  broadcastNewLogin(st.code || sid);  // Thông báo cho các tab cùng browser
-  
-  // Lưu session
-  localStorage.setItem('userType', 'student');
-  localStorage.setItem('studentCode', st.code||sid);  // Mã hiển thị (code field)
-  localStorage.setItem('studentId', sid);              // Firestore doc ID (để lookup chính xác)
-  localStorage.setItem('studentName', st.name||'');
-  localStorage.setItem('studentUnit', st.unit||'');
-  localStorage.setItem('studentObject', st.object||'');
-  localStorage.setItem('studentCourse', st.course||'');
-  // Không lưu ngày sinh vào localStorage (dữ liệu cá nhân nhạy cảm)
-  
+  LuatgtAccess.rememberStudent(st, sid, session.token, session.generation);
+  broadcastNewLogin(st.code || sid);
+  if (session.previousActive) document.getElementById('sessionWarning').classList.add('show');
+
   showSuccess('✅ Xin chào, <b>' + escapeHtml(st.name||st.code||sid) + '</b>!');
   // Kiểm tra mật khẩu mặc định qua hash — không so sánh plaintext
-  const usingDefault = !storedHash || await isDefaultPass(pass);
+  const usingDefault = missingPassword || await isDefaultPass(pass);
   if(!st.passwordChanged && usingDefault){
     window._changePwSid = sid;
     window._changePwDocId = sid;  // Firestore doc ID thực
     document.getElementById('pwPromptModal').classList.add('show');
   } else {
-    setTimeout(()=>{ location.href='exam.html'; }, 700);
+    setTimeout(() => {
+      if (LuatgtAccess.studentSession()?.token === session.token && !maintenanceGate.current.enabled) location.href = 'exam.html';
+    }, 700);
   }
 }
 // ================================================================
@@ -809,17 +745,23 @@ async function doAdminLogin(email, pass){
 // THI THỬ — Lối đi cho Khách sang trang tương tự học viên
 // ================================================================
 async function tryExam(){
-  if(await checkMaintenanceMode()){ showMaintenancePage(); return; }
-  // Tạo session khách tạm thời trong localStorage
-  localStorage.setItem('userType',     'guest');
-  localStorage.setItem('studentCode',  'KHACH');
-  localStorage.setItem('studentId',    'KHACH');
-  localStorage.setItem('studentName',  'Khách Thi Thử');
-  localStorage.setItem('studentUnit',  '—');
-  localStorage.setItem('studentObject','—');
-  localStorage.setItem('studentCourse','—');
-  // Chuyển sang trang chọn đề thi với chế độ khách (chỉ thấy đề Demo)
-  location.href = 'test.html';
+  const button = document.getElementById('tryBtn');
+  if (button.disabled) return;
+  hideError();
+  setLoading(true, 'Đang ghi nhận lượt Thi thử...');
+  try {
+    const verified = await requireOpenLogin();
+    const visit = await LuatgtAccess.startGuest(db, 'demo', verified.generation);
+    const current = await requireOpenLogin();
+    if (visit.generation !== current.generation) {
+      LuatgtAccess.clearGuest();
+      throw new Error('Lượt Thi thử bị gián đoạn do bảo trì. Hãy bấm Thi thử lại.');
+    }
+    location.href = 'test.html?khach=1';
+  } catch (error) {
+    if (error.code === 'maintenance') showMaintenancePage();
+    else showError('⚠️ ' + escapeHtml(LuatgtAccess.message(error)));
+  } finally { setLoading(false); }
 }
 // ================================================================
 // BẢO TRÌ
@@ -841,7 +783,6 @@ function showMaintenancePage(){
   maintClockInterval=setInterval(updateMaintenanceClock,1000);
 }
 function hideMaintenancePage(){
-  clearMaintenanceCache();
   document.getElementById('maintenancePage').classList.remove('show');
   document.getElementById('mainLoginContent').style.display='';
   if(maintClockInterval){clearInterval(maintClockInterval);maintClockInterval=null;}
