@@ -1942,14 +1942,15 @@ const ExamPapers = (() => {
     throw new Error('REDIRECT');
   }
 
-  let _authUser = null;
+  let anonymousAuthPromise = null;
   async function ensureAuth() {
-    if (_authUser) return _authUser;
     if (!auth) throw new Error("Auth chưa khởi tạo");
-    if (auth.currentUser) { _authUser = auth.currentUser; return _authUser; }
-    const cred = await auth.signInAnonymously();
-    _authUser = cred.user;
-    return _authUser;
+    if (auth.currentUser) return auth.currentUser;
+    if (!anonymousAuthPromise) {
+      anonymousAuthPromise = auth.signInAnonymously().then(credential => credential.user)
+        .finally(() => { anonymousAuthPromise = null; });
+    }
+    return anonymousAuthPromise;
   }
 
   // ================================================================
@@ -2332,6 +2333,41 @@ const ExamPapers = (() => {
     status.dataset.error = String(isError);
   }
 
+  function questionReportErrorCode(error) {
+    return String(error?.code || '').split('/').pop();
+  }
+
+  function questionReportErrorMessage(error) {
+    const code = questionReportErrorCode(error);
+    const messages = {
+      'permission-denied': 'Firestore từ chối ghi báo lỗi (permission-denied). Quản trị viên cần kiểm tra quyền tạo báo cáo trong Rules.',
+      'unauthenticated': 'Phiên Firebase chưa được xác thực. Hãy mở lại trang ôn luyện để đăng nhập lại.',
+      'user-token-expired': 'Phiên Firebase đã hết hạn. Hãy mở lại trang ôn luyện để đăng nhập lại.',
+      'network-request-failed': 'Không kết nối được Firebase. Hãy thử gửi lại khi mạng ổn định.',
+      'unavailable': 'Firestore chưa phản hồi. Hãy thử gửi lại khi mạng ổn định.',
+      'deadline-exceeded': 'Chưa nhận được xác nhận từ Firestore. Hãy thử gửi lại.',
+      'resource-exhausted': 'Firestore đang vượt hạn mức. Quản trị viên cần kiểm tra mức sử dụng.',
+      'invalid-argument': 'Dữ liệu báo lỗi chưa hợp lệ. Quản trị viên cần kiểm tra dữ liệu câu hỏi.'
+    };
+    const reason = Object.hasOwn(messages, code) ? messages[code] : 'Chưa gửi được báo lỗi.';
+    return reason + ' Nội dung bạn đã nhập vẫn được giữ trong khung này.';
+  }
+
+  async function saveQuestionReport(ref, report) {
+    try {
+      await ref.set(report);
+    } catch (error) {
+      const code = questionReportErrorCode(error);
+      if (['permission-denied', 'already-exists', 'unavailable', 'deadline-exceeded'].includes(code)) {
+        // Mã báo cáo được giữ khi thử lại để xác nhận lần gửi đã đến máy chủ.
+        const saved = await ref.get({ source: 'server' }).catch(() => null);
+        if (saved?.exists && saved.data().reporterUid === report.reporterUid) return saved.data();
+      }
+      throw error;
+    }
+    return null;
+  }
+
   function openQuestionReport(index) {
     const question = questions[index];
     if (_waitRoomId || !selectedSet?.id || !question || questionReportDialog.open) return;
@@ -2355,7 +2391,7 @@ const ExamPapers = (() => {
       imageUrl: originalImage.length <= 2048 && !/^data:/i.test(originalImage) ? originalImage : '',
       hasImage: Boolean(originalImage)
     };
-    questionReportDraft = { index, snapshot, ref: null, sending: false, sent: false };
+    questionReportDraft = { index, snapshot, ref: null, reporterUid: '', sending: false, sent: false };
     questionReportForm.reset();
     document.getElementById('questionReportType').disabled = false;
     document.getElementById('questionReportComment').disabled = false;
@@ -2389,22 +2425,26 @@ const ExamPapers = (() => {
     setQuestionReportStatus('Đang gửi báo lỗi…');
     try {
       const user = await ensureAuth();
-      draft.ref ||= db.collection('questionReports').doc();
+      if (!draft.ref || draft.reporterUid !== user.uid) {
+        draft.ref = db.collection('questionReports').doc();
+        draft.reporterUid = user.uid;
+      }
       const report = {
         ...draft.snapshot, category: type.value, comment: details,
         reporterUid: user.uid, studentCode: IS_STUDENT ? studentCode : '',
         status: 'new', createdAt: firebase.firestore.FieldValue.serverTimestamp()
       };
-      await db.runTransaction(async transaction => {
-        const previous = await transaction.get(draft.ref);
-        if (!previous.exists) transaction.set(draft.ref, report);
-      });
+      const saved = await saveQuestionReport(draft.ref, report);
       draft.sent = true;
-      setQuestionReportStatus('Đã gửi báo lỗi cho quản trị viên.');
+      if (saved) {
+        type.value = saved.category;
+        comment.value = saved.comment;
+      }
+      setQuestionReportStatus(saved ? 'Đã xác nhận báo cáo từ lần gửi trước.' : 'Đã gửi báo lỗi cho quản trị viên.');
       if (questionReportDialog.open) document.getElementById('questionReportClose').focus();
     } catch (error) {
-      console.warn('Gửi báo lỗi câu hỏi:', error.code || error.message);
-      setQuestionReportStatus('Chưa gửi được báo lỗi. Nội dung vẫn ở đây để bạn gửi lại.', true);
+      console.warn('Gửi báo lỗi câu hỏi:', error?.code || error?.message);
+      setQuestionReportStatus(questionReportErrorMessage(error), true);
     } finally {
       draft.sending = false;
       type.disabled = comment.disabled = button.disabled = draft.sent;
