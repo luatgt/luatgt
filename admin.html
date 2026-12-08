@@ -10989,6 +10989,18 @@ function updateEditImagePreview(url) {
 }
 
 
+function editableQuestionValues(question) {
+    const answers = Array.isArray(question.answers) ? question.answers.map(answer => safeText(answer)) : [];
+    return {
+        content: safeText(question.content),
+        answers,
+        correctAnswer: normalizeExamAnswer(question.correctAnswer, answers.length),
+        imageUrl: safeText(question.imageUrl).trim() || null,
+        groupIndex: getQuestionGroupIndex(question),
+        isLiet: isLietQuestion(question)
+    };
+}
+
 async function saveEditedQuestion() {
     const original = editingViewQuestion;
     const code = currentViewSetCode;
@@ -11011,36 +11023,65 @@ async function saveEditedQuestion() {
     const correctAnswer = choices.slice(0, correct).filter(Boolean).length;
     const imageUrl = document.getElementById('editQImageUrl').value.trim() || null;
     const isLiet = groupIndex === -1 || document.getElementById('editQIsLiet').checked;
-    const changes = { content, answers, correctAnswer, imageUrl, groupIndex, isLiet };
+    const previousValues = editableQuestionValues(original);
+    const desiredValues = { content, answers, correctAnswer, imageUrl, groupIndex, isLiet };
+    const changes = Object.fromEntries(Object.entries(desiredValues)
+        .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(previousValues[key])));
+    if (Object.hasOwn(changes, 'groupIndex')) changes.isLiet = isLiet;
+    if (!Object.keys(changes).length) {
+        closeModal('editQuestionModal');
+        return showToast('Câu hỏi chưa có thay đổi cần lưu.', 'info');
+    }
 
     button.disabled = true;
     showLoading('Đang lưu...');
+    let savedQuestion;
     try {
         const ref = db.collection('questions').doc(original.docId);
-        await db.runTransaction(async transaction => {
+        const baseline = JSON.stringify(previousValues);
+        const desired = JSON.stringify(desiredValues);
+        const version = roomTimestampMillis(original.updatedAt);
+        const conflict = 'Câu hỏi đã thay đổi. Hãy mở lại danh sách và sửa trên bản mới nhất.';
+        savedQuestion = await db.runTransaction(async transaction => {
             const snapshot = await transaction.get(ref);
             const current = snapshot.data();
-            const before = original.updatedAt;
-            const after = current?.updatedAt;
-            if (!snapshot.exists || current.setCode !== code ||
-                (before?.toMillis?.() ?? before) !== (after?.toMillis?.() ?? after)) {
-                throw new Error('Câu hỏi đã thay đổi. Hãy mở lại danh sách và sửa trên bản mới nhất.');
+            if (!snapshot.exists || current.setCode !== code) throw new Error(conflict);
+            const currentValues = JSON.stringify(editableQuestionValues(current));
+            if (currentValues === desired) return { ...current, docId: snapshot.id };
+            if (currentValues !== baseline || (Number.isFinite(version) && version !== roomTimestampMillis(current.updatedAt))) {
+                throw new Error(conflict);
             }
             transaction.update(ref, { ...changes, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
+            // Lần sửa kế tiếp đối chiếu nội dung đã lưu khi dấu thời gian máy chủ chưa có trong danh sách.
+            return { ...current, ...changes, updatedAt: undefined, docId: snapshot.id };
         });
-        _allQuestionsCache = null;
-        if (currentViewSetCode === code) {
-            if (groupIndex === -1) selectedViewQuestions.delete(original.docId);
-            closeModal('editQuestionModal');
-            await loadQuestionsForSet(code);
-        }
-        showToast('Đã cập nhật câu hỏi!', 'success');
     } catch (error) {
-        showToast('Lỗi: ' + error.message, 'error');
+        const message = safeText(error?.message);
+        const errorCode = safeText(error?.code).split('/').pop();
+        if (error?.name === 'QuotaExceededError') {
+            showToast('Bộ nhớ trình duyệt báo vượt dung lượng. Nội dung đang sửa vẫn còn trong cửa sổ này.', 'warning', 6500);
+        } else if (errorCode === 'resource-exhausted' || /quota exceeded/i.test(message)) {
+            showToast('Firestore báo vượt hạn mức. Nội dung đang sửa vẫn còn trong cửa sổ này. Xem mục Usage của Firestore để kiểm tra.', 'warning', 8000);
+        } else {
+            showToast(message || 'Chưa lưu được câu hỏi.', 'error');
+        }
+        return;
     } finally {
         button.disabled = false;
         hideLoading();
     }
+
+    const cachedQuestions = _allQuestionsCache?.bySet.get(code);
+    const cachedIndex = cachedQuestions?.findIndex(question => question.docId === original.docId) ?? -1;
+    if (cachedIndex >= 0) cachedQuestions[cachedIndex] = savedQuestion;
+    if (currentViewSetCode === code) {
+        const index = allViewQuestions.findIndex(question => question.docId === original.docId);
+        if (index >= 0) allViewQuestions[index] = savedQuestion;
+        if (groupIndex === -1) selectedViewQuestions.delete(original.docId);
+        closeModal('editQuestionModal');
+        renderViewQuestions();
+    }
+    showToast('Đã cập nhật câu hỏi!', 'success');
 }
 
 async function confirmDeleteQuestion(docId, num) {
