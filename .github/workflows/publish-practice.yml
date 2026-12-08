@@ -19,7 +19,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      publish: ${{ steps.export.outputs.publish }}
+      publish: ${{ steps.artifact.outcome == 'success' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -32,16 +32,65 @@ jobs:
           mkdir -p _site
           git archive HEAD | tar -x -C _site
           rm -rf _site/.github
-          npm install --prefix "$RUNNER_TEMP/luatgt-export" --no-save --no-package-lock firebase-admin@13
+      - name: Cài công cụ xuất ngân hàng
+        id: export_tools
+        continue-on-error: ${{ github.event_name == 'push' }}
+        run: npm install --prefix "$RUNNER_TEMP/luatgt-export" --no-save --no-package-lock firebase-admin@13
       - name: Xuất các bộ công khai từ Firestore
         id: export
+        if: steps.export_tools.outcome == 'success'
+        continue-on-error: ${{ github.event_name == 'push' }}
         env:
           FIREBASE_READER_JSON: ${{ secrets.FIREBASE_READER_JSON }}
           PRACTICE_PUBLIC_SET_IDS: ${{ vars.PRACTICE_PUBLIC_SET_IDS }}
           PRACTICE_PUBLIC_JSON_URL: ${{ vars.PRACTICE_PUBLIC_JSON_URL }}
           NODE_PATH: ${{ runner.temp }}/luatgt-export/node_modules
         run: node .github/scripts/publish-practice.cjs
-      - if: steps.export.outputs.publish == 'true'
+      - name: Giữ bản ngân hàng đang công bố khi cập nhật website
+        id: restore
+        if: github.event_name == 'push' && (steps.export_tools.outcome == 'failure' || steps.export.outcome == 'failure')
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs/promises');
+
+          async function restorePublicBank() {
+            const [owner, repository] = process.env.GITHUB_REPOSITORY.split('/');
+            const url = `https://${owner}.github.io/${repository}/on-luyen-data.json`;
+            const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+            if (!response.ok) throw new Error(`Không tải được ngân hàng đang công bố (HTTP ${response.status}).`);
+
+            const bytes = Buffer.from(await response.arrayBuffer());
+            const data = JSON.parse(bytes.toString('utf8'));
+            if (data?.schemaVersion !== 1 || !Number.isFinite(Date.parse(data.publishedAt)) || !Array.isArray(data.sets)) {
+              throw new Error('Tệp ngân hàng đang công bố không đúng định dạng.');
+            }
+            const ids = new Set();
+            for (const set of data.sets) {
+              if (typeof set?.id !== 'string' || !set.id || ids.has(set.id)) {
+                throw new Error('Tệp ngân hàng đang công bố có mã bộ đề thiếu hoặc trùng.');
+              }
+              if (set.fixedPapersEnabled === true) {
+                if (!Array.isArray(set.papers) || !set.papers.length || set.papers.length !== Number(set.fixedPaperCount)) {
+                  throw new Error('Tệp ngân hàng đang công bố có bộ đề cố định thiếu dữ liệu.');
+                }
+              } else if (!Array.isArray(set.questions) || !set.questions.length) {
+                throw new Error('Tệp ngân hàng đang công bố có bộ đề tổ hợp thiếu câu hỏi.');
+              }
+              ids.add(set.id);
+            }
+
+            await fs.writeFile('_site/on-luyen-data.json', bytes);
+            await fs.appendFile(process.env.GITHUB_OUTPUT, 'publish=true\n');
+            console.log('::warning title=Giữ bản ngân hàng đã công bố::Website sẽ cập nhật bằng mã mới và dùng lại JSON đang được phục vụ. Mở bước xuất ngân hàng để xem lỗi.');
+          }
+
+          restorePublicBank().catch(error => {
+            console.error('Chưa thể giữ ngân hàng đang công bố. ' + error.message);
+            process.exitCode = 1;
+          });
+          NODE
+      - id: artifact
+        if: steps.export.outputs.publish == 'true' || steps.restore.outputs.publish == 'true'
         uses: actions/upload-pages-artifact@v5
         with:
           path: _site
