@@ -425,10 +425,7 @@ function getExamQuestionLayout(set, defaultTotal = 0) {
 
 function validateExamGrading(config, totalQuestions, durationSeconds) {
   if (config?.enabled !== true) return null;
-  const { passPoints, rules } = config;
-  if (!Number.isFinite(passPoints) || passPoints <= 0 || passPoints > EXAM_POINT_SCALE) {
-    throw new Error('Điểm đạt phải lớn hơn 0 và không vượt quá 10.');
-  }
+  const { rules } = config;
   if (!Array.isArray(rules) || rules.length === 0) throw new Error('Hãy thêm ít nhất một quy tắc chấm điểm.');
 
   const usedConditions = new Set();
@@ -449,10 +446,7 @@ function validateExamGrading(config, totalQuestions, durationSeconds) {
     usedConditions.add(condition);
     return { minCorrect, maxSeconds, points };
   });
-  if (!checkedRules.some(rule => rule.points >= passPoints)) {
-    throw new Error('Cần có ít nhất một quy tắc cho điểm bằng hoặc cao hơn ngưỡng đạt.');
-  }
-  return { enabled: true, passPoints, rules: checkedRules };
+  return { enabled: true, rules: checkedRules };
 }
 
 function evaluateExamGrading(grading, correct, elapsedMs) {
@@ -464,12 +458,12 @@ function evaluateExamGrading(grading, correct, elapsedMs) {
       matchedRule = rule;
     }
   }
-  return { points: matchedRule?.points ?? 0, passPoints: grading.passPoints, matchedRule, elapsedMs };
+  return { points: matchedRule?.points ?? 0, matchedRule, elapsedMs };
 }
 
 function describeExamGrading(result) {
   const rule = result?.matchedRule;
-  if (!rule) return 'Bài làm chưa đạt điều kiện của quy tắc nào.';
+  if (!rule) return 'Điểm 0 vì bài làm chưa khớp quy tắc chấm điểm nào.';
   const time = rule.maxSeconds === null ? '' : ` · tối đa ${formatExamDuration(rule.maxSeconds)}`;
   return `Từ ${rule.minCorrect} câu đúng${time}`;
 }
@@ -524,7 +518,7 @@ const ExamPapers = (() => {
         lastError = error;
       }
     }
-    if (lastError) throw new Error('Không đọc được ngân hàng câu hỏi. Vui lòng kiểm tra kết nối và quyền truy cập.');
+    if (lastError) throw new Error('Không đọc được ngân hàng câu hỏi. Vui lòng kiểm tra kết nối và quyền truy cập.', { cause: lastError });
     throw new Error(`Không tìm thấy câu hỏi cho đề “${set.name || set.title || set.code || set.id}”.`);
   }
 
@@ -2655,7 +2649,10 @@ const LIVE_MONITOR_CSS = `
 
         <h2>📝 Quản lý đề thi</h2>
 
-        <button class="btn btn-primary" onclick="showAddSetPage()">＋ Tạo bộ đề mới</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-outline" onclick="openPracticeExport()">Xuất dữ liệu ôn luyện</button>
+          <button class="btn btn-primary" onclick="showAddSetPage()">＋ Tạo bộ đề mới</button>
+        </div>
 
       </div>
 
@@ -3080,13 +3077,9 @@ const LIVE_MONITOR_CSS = `
             <span>Áp dụng cho bộ đề này</span>
           </label>
           <div id="configGradingFields" hidden style="margin-top:12px;">
-            <div class="form-group" style="max-width:240px;margin-bottom:8px;">
-              <label for="configGradingPassPoints">Điểm đạt (thang 10)</label>
-              <input id="configGradingPassPoints" type="text" inputmode="decimal" placeholder="VD 7,5" oninput="updateConfigSummary()">
-            </div>
             <p style="font-size:13px;color:var(--text-secondary);margin:0 0 10px;">
               Nhập thời gian theo phút:giây và mức điểm từ 0 đến 10. Để trống thời gian nếu quy tắc chỉ xét số câu đúng.
-              Hệ thống lấy điểm cao nhất trong các quy tắc phù hợp. Bài đạt khi đủ số câu đúng, đủ điểm và đáp ứng điều kiện câu liệt nếu đã bật.
+              Hệ thống lấy điểm cao nhất trong các quy tắc phù hợp. Kết quả Đạt được xét theo mục Điều kiện ĐẠT ở trên.
             </p>
             <div class="grading-table-scroll" tabindex="0" role="region" aria-label="Bảng quy tắc chấm điểm">
               <table class="grading-rule-table">
@@ -5676,6 +5669,33 @@ D. Đáp án D
 
 </div>
 
+<style>
+  #practiceExportDialog{width:min(600px,calc(100% - 24px));max-height:85vh;border:1px solid var(--border);border-radius:12px;background:var(--bg-card,#fff);color:var(--text-primary);padding:20px}
+  #practiceExportDialog::backdrop{background:rgba(0,0,0,.55)}
+  #practiceExportDialog h3{margin:0 0 8px}
+  #practiceExportDialog p{margin:8px 0}
+  #practiceExportSets{display:grid;gap:5px;max-height:36vh;overflow:auto;border:1px solid var(--border);padding:8px}
+  #practiceExportSets label{padding:6px 4px;cursor:pointer;white-space:normal}
+  #practiceExportConfirmLabel{display:block;margin:12px 0}
+  #practiceExportDialog footer{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+</style>
+<dialog id="practiceExportDialog" aria-labelledby="practiceExportTitle">
+  <form onsubmit="downloadPracticeExport(event)" onchange="updatePracticeExportForm()">
+    <h3 id="practiceExportTitle">Xuất dữ liệu ôn luyện</h3>
+    <p>Tệp tải lên GitHub Pages sẽ công khai câu hỏi, đáp án và đường dẫn ảnh của các bộ bạn chọn.</p>
+    <div id="practiceExportSets" role="group" aria-label="Các bộ ôn luyện cần xuất"></div>
+    <label id="practiceExportConfirmLabel">
+      <input type="checkbox" id="practiceExportConfirm">
+      Tôi xác nhận các bộ đã chọn được phép công khai.
+    </label>
+    <p id="practiceExportStatus" role="status" aria-live="polite"></p>
+    <footer>
+      <button type="button" class="btn btn-outline" id="practiceExportClose" onclick="document.getElementById('practiceExportDialog').close()">Đóng</button>
+      <button type="submit" class="btn btn-primary" id="practiceExportDownload" disabled>Tải tệp JSON</button>
+    </footer>
+  </form>
+</dialog>
+
 <!-- BẮT ĐẦU PASTE TỪ ĐÂY TRỞ XUỐNG -->
 
 <script data-cfasync="false" src="/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js"></script><script>
@@ -7093,6 +7113,209 @@ async function loadStudentsFromDB() {
     }));
 
 }
+
+let practiceExportLoad = 0;
+
+function requirePracticeExportAdmin() {
+    const user = auth.currentUser;
+    if (!user || !ADMIN_EMAILS.includes(user.email)) {
+        throw new Error('Hãy đăng nhập lại bằng tài khoản quản trị.');
+    }
+    return user.uid;
+}
+
+function updatePracticeExportForm() {
+    const checked = document.querySelectorAll('#practiceExportSets input:checked').length;
+    document.getElementById('practiceExportDownload').disabled = !checked || !document.getElementById('practiceExportConfirm').checked;
+}
+
+async function openPracticeExport() {
+    const load = ++practiceExportLoad;
+    const dialog = document.getElementById('practiceExportDialog');
+    const list = document.getElementById('practiceExportSets');
+    const status = document.getElementById('practiceExportStatus');
+    const confirm = document.getElementById('practiceExportConfirm');
+    list.replaceChildren();
+    confirm.checked = false;
+    confirm.disabled = true;
+    updatePracticeExportForm();
+    status.textContent = 'Đang tải danh sách bộ đề đang hoạt động…';
+    dialog.showModal();
+    try {
+        const uid = requirePracticeExportAdmin();
+        const snapshot = await db.collection('questionSets').where('status', '==', 'active').get({ source: 'server' });
+        if (!dialog.open || load !== practiceExportLoad || auth.currentUser?.uid !== uid) return;
+        for (const doc of snapshot.docs) {
+            const set = doc.data();
+            const label = document.createElement('label');
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.value = doc.id;
+            checkbox.checked = set.isGuestDemo === true;
+            label.append(checkbox, document.createTextNode(' ' + (set.name || set.title || doc.id) +
+                (set.fixedPapersEnabled === true ? ' · Đề cố định' : ' · Tổ hợp') +
+                (set.isGuestDemo === true ? ' · Demo khách' : '')));
+            list.append(label);
+        }
+        confirm.disabled = snapshot.empty;
+        status.textContent = snapshot.empty ? 'Chưa có bộ đề đang hoạt động.' : 'Đánh dấu các bộ ôn luyện cần xuất.';
+    } catch (error) {
+        if (dialog.open && load === practiceExportLoad) status.textContent = practiceExportError(error);
+    }
+}
+
+function practiceExportError(error) {
+    const remote = error?.cause || error;
+    const code = String(remote?.code || '').split('/').pop();
+    if (code === 'resource-exhausted' || /quota exceeded/i.test(remote?.message || '')) {
+        return 'Firestore đã hết hạn mức. Hãy xem Firestore → Usage và xuất lại khi lượt đọc được cấp lại.';
+    }
+    return error?.message || 'Chưa xuất được dữ liệu.';
+}
+
+function publicPracticeQuestion(question, position) {
+    const content = String(question.content || question.question || '').trim();
+    const imageUrl = String(question.imageUrl || '').trim();
+    const answers = Array.isArray(question.answers) ? question.answers.map(answer => String(answer ?? '')) : [];
+    const correctAnswer = normalizeExamAnswer(question.correctAnswer, answers.length);
+    if ((!content && !imageUrl) || correctAnswer === null || answers.length < 2) {
+        throw new Error('Câu ' + (question.order || position + 1) + ' thiếu nội dung hoặc đáp án hợp lệ.');
+    }
+    if (imageUrl && !/^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,/i.test(imageUrl)) {
+        const url = new URL(imageUrl, location.href);
+        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
+            throw new Error('Câu ' + (question.order || position + 1) + ' có đường dẫn ảnh không phù hợp để công khai.');
+        }
+    }
+    const order = Number(question.order);
+    return {
+        docId: String(question.docId || question.sourceQuestionId || ''),
+        content, answers, correctAnswer, imageUrl,
+        groupIndex: getQuestionGroupIndex(question),
+        isLiet: isLietQuestion(question),
+        order: Number.isFinite(order) && question.order != null ? order : null
+    };
+}
+
+function publicPracticeGroups(groups) {
+    return (Array.isArray(groups) ? groups : []).map((group, index) => ({
+        name: String(group.name || 'Nhóm ' + (index + 1)),
+        count: Number(group.count ?? group.questionCount ?? 0)
+    }));
+}
+
+async function readPublicPracticeSet(ref, set, status) {
+    const output = {
+        id: ref.id,
+        code: String(set.code || ref.id),
+        name: String(set.name || set.title || ref.id),
+        description: String(set.description || ''),
+        examType: String(set.examType || set.category || 'moto'),
+        fixedPapersEnabled: set.fixedPapersEnabled === true
+    };
+    if (output.fixedPapersEnabled) {
+        output.fixedPaperCount = ExamPapers.count(set);
+        if (!output.fixedPaperCount) throw new Error('Chưa có đề cố định.');
+        output.papers = [];
+        const batchSize = 6;
+        for (let first = 1; first <= output.fixedPaperCount; first += batchSize) {
+            const count = Math.min(batchSize, output.fixedPaperCount - first + 1);
+            status.textContent = 'Đang đọc ' + output.name + ' · đề ' + first + '/' + output.fixedPaperCount + '…';
+            const papers = await Promise.all(Array.from({ length: count }, async (_, index) => {
+                const paper = await ExamPapers.readPaper(ref, first + index);
+                return {
+                    number: paper.number,
+                    totalQuestions: paper.totalQuestions,
+                    durationSeconds: paper.durationSeconds,
+                    passScore: paper.passScore,
+                    passRequireLiet: paper.passRequireLiet !== false,
+                    criticalCount: paper.criticalCount,
+                    groupDetails: publicPracticeGroups(paper.groupDetails),
+                    grading: validateExamGrading(paper.grading, paper.totalQuestions, paper.durationSeconds),
+                    questions: paper.questions.map(publicPracticeQuestion)
+                };
+            }));
+            output.papers.push(...papers);
+        }
+        return output;
+    }
+
+    const bank = (await ExamPapers.loadQuestionsForSet(db, set)).map(publicPracticeQuestion);
+    const counts = getExamGroupCounts(set);
+    const impliedTotal = counts.length ? counts.reduce((sum, count) => sum + count, 0) + getExamCriticalCount(set) : bank.length;
+    const legacyTotal = set.lietSeparateCount == null && set.grading?.enabled !== true ? impliedTotal : 0;
+    const layout = getExamQuestionLayout(set, legacyTotal);
+    const durationSeconds = getExamDurationSeconds(set, 19);
+    const grading = validateExamGrading(set.grading, layout.total, durationSeconds);
+    const passScore = Number(set.passScore || set.minCorrect || Math.ceil(layout.total * 0.8));
+    if (!Number.isInteger(passScore) || passScore < 1 || passScore > layout.total) {
+        throw new Error('Số câu đúng tối thiểu không hợp lệ.');
+    }
+    // Bộ đề cũ dựa vào sự vắng mặt của lietSeparateCount để nhận diện kiểu kho liệt.
+    if (set.lietSeparateCount != null) output.lietSeparateCount = Number(set.lietSeparateCount);
+    Object.assign(output, {
+        totalQuestions: layout.total, examTime: durationSeconds / 60,
+        criticalCount: layout.criticalCount, lietPositions: layout.positions,
+        passScore, passRequireLiet: set.passRequireLiet !== false,
+        groupDetails: publicPracticeGroups(set.groupDetails),
+        grading, questions: bank
+    });
+    ExamPapers.buildExamQuestions(output, layout, bank);
+    return output;
+}
+
+async function downloadPracticeExport(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const list = document.getElementById('practiceExportSets');
+    const button = document.getElementById('practiceExportDownload');
+    const status = document.getElementById('practiceExportStatus');
+    const selected = [...list.querySelectorAll('input:checked')].map(input => input.value);
+    if (button.disabled || !selected.length || !document.getElementById('practiceExportConfirm').checked) return;
+    const controls = [...form.querySelectorAll('input, button')];
+    controls.forEach(control => { control.disabled = true; });
+    try {
+        const uid = requirePracticeExportAdmin();
+        const sets = [];
+        for (const id of selected) {
+            const ref = db.collection('questionSets').doc(id);
+            const snapshot = await ref.get({ source: 'server' });
+            if (!snapshot.exists || snapshot.data().status !== 'active') {
+                throw new Error('Bộ đề ' + id + ' đã ngừng hoạt động. Hãy mở lại danh sách.');
+            }
+            const set = { ...snapshot.data(), id };
+            status.textContent = 'Đang đọc bộ ' + (sets.length + 1) + '/' + selected.length + ' · ' + (set.name || id) + '…';
+            try {
+                sets.push(await readPublicPracticeSet(ref, set, status));
+            } catch (error) {
+                throw new Error((set.name || id) + ' · ' + practiceExportError(error));
+            }
+        }
+        if (requirePracticeExportAdmin() !== uid) throw new Error('Phiên đăng nhập đã thay đổi. Hãy mở lại màn hình xuất.');
+        const json = JSON.stringify({ schemaVersion: 1, publishedAt: new Date().toISOString(), sets });
+        const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'on-luyen-data.json';
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        const size = (blob.size / (1024 * 1024)).toLocaleString('vi-VN', { maximumFractionDigits: 2 });
+        status.textContent = 'Đã xuất ' + sets.length + ' bộ · ' + size + ' MiB.' +
+            (blob.size > 25 * 1024 * 1024 ? ' Tệp vượt giới hạn tải bằng trình duyệt của GitHub. Dùng đường dẫn ảnh trong thư mục images/ thay ảnh nhúng để giảm dung lượng.' : '');
+    } catch (error) {
+        status.textContent = 'Chưa xuất tệp. ' + practiceExportError(error);
+    } finally {
+        controls.forEach(control => { control.disabled = false; });
+        updatePracticeExportForm();
+    }
+}
+
+document.getElementById('practiceExportDialog').addEventListener('cancel', event => {
+    if (document.getElementById('practiceExportClose').disabled) event.preventDefault();
+});
 
 async function loadQuestionSetsFromDB() {
 
@@ -9434,7 +9657,6 @@ async function previewFixedPaper() {
 
 function loadConfigGrading(grading) {
     document.getElementById('configGradingEnabled').checked = grading?.enabled === true;
-    document.getElementById('configGradingPassPoints').value = grading?.passPoints ?? '';
     document.getElementById('configGradingRows').replaceChildren();
     if (Array.isArray(grading?.rules)) grading.rules.forEach(rule => addConfigGradingRule(rule || {}));
     toggleConfigGrading();
@@ -9482,8 +9704,7 @@ function readConfigGrading(set, previous) {
             points: parseExamPoints(row.querySelector('.grading-points').value)
         };
     });
-    const passPoints = parseExamPoints(document.getElementById('configGradingPassPoints').value);
-    return validateExamGrading({ enabled: true, passPoints, rules }, Number(set.totalQuestions || set.questionCount), duration);
+    return validateExamGrading({ enabled: true, rules }, Number(set.totalQuestions || set.questionCount), duration);
 }
 
 function renderConfigGroupCard(container, index, name, count) {
@@ -9667,12 +9888,7 @@ function updateConfigSummary() {
     document.getElementById('configGroupCount').textContent = groupInputs.length;
     document.getElementById('configSummaryTime').textContent = examTime || '-';
 
-    const gradingEnabled = document.getElementById('configGradingEnabled').checked;
-    const passPoints = parseExamPoints(document.getElementById('configGradingPassPoints').value);
-    const passText = passScore > 0 ? `${passScore}/${total} câu` : '-';
-    document.getElementById('configSummaryPass').textContent = gradingEnabled && Number.isFinite(passPoints)
-        ? passText + ' · ' + formatExamPoints(passPoints) + ' điểm'
-        : passText;
+    document.getElementById('configSummaryPass').textContent = passScore > 0 ? `${passScore}/${total} câu` : '-';
     document.getElementById('configSummaryLiet').textContent = hasLiet && lietCount > 0
         ? `${lietCount} câu · ${lietPositions.length ? 'vị trí ' + lietPositions.map(value => value || '…').join(', ') : 'vị trí ngẫu nhiên'}`
         : 'Không';
@@ -11493,7 +11709,9 @@ async function showExamDetail(resultId) {
 
             <div><strong>Thời lượng làm bài</strong> ${formatExamDuration(result.timeTaken)}</div>
             <div><strong>Điểm</strong> <b>${Number.isFinite(result.gradingResult?.points) ? formatExamPoints(result.gradingResult.points) : (Number(result.score) || 0)}</b></div>
-            ${Number.isFinite(result.gradingResult?.points) ? `<div><strong>Quy tắc áp dụng</strong><br>${escapeHtml(describeExamGrading(result.gradingResult))}</div>` : ''}
+            ${Number.isFinite(result.gradingResult?.points) ? `<div><strong>Quy tắc chấm điểm</strong><br>${escapeHtml(describeExamGrading(result.gradingResult))}</div>` : ''}
+            ${Number.isSafeInteger(result.passScore) && result.passScore > 0
+                ? `<div><strong>Điều kiện đạt khi thi</strong><br>${result.passScore} câu đúng${result.passRequireLiet === true ? ' và đúng các câu liệt nếu có' : ''}</div>` : ''}
 
             <div><strong>Kết quả:</strong> <span class="status-badge ${pass ? 'status-active' : 'status-locked'}">${pass ? '✓ ĐẠT' : '✗ KHÔNG ĐẠT'}</span></div>
 
