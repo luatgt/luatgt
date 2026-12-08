@@ -2,6 +2,12 @@
 <html lang="vi" data-theme="light">
 <head>
 <meta charset="UTF-8">
+<style>
+  #newFixedPapers[hidden], #newRandomQuestions[hidden], #configRandomGroups[hidden],
+  #configSummaryGroupRow[hidden], #fixedPaperGenerateAmount[hidden], #createFixedPapersBtn[hidden] {
+    display: none !important;
+  }
+</style>
 <title>ADMIN | Hệ thống thi luật giao thông</title>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚗</text></svg>">
@@ -686,7 +692,58 @@ const ExamPapers = (() => {
     return drafts;
   }
 
-  async function appendPapers(db, setRef, requestId, drafts) {
+  function draftImportedPapers(set, source, extraWrites = 0) {
+    const layout = getExamQuestionLayout(set);
+    const durationSeconds = getExamDurationSeconds(set);
+    const passScore = Number(set.passScore || set.minCorrect);
+    if (!Number.isInteger(passScore) || passScore < 1 || passScore > layout.total) {
+      throw new Error('Hãy lưu số câu đúng tối thiểu trước khi nhập đề.');
+    }
+    const grading = validateExamGrading(set.grading, layout.total, durationSeconds);
+    const codes = new Set();
+    const encoder = new TextEncoder();
+    let writes = 2 + extraWrites;
+    let bytes = 0;
+    return source.map(paper => {
+      const sourcePaperCode = paper?.sourceCode;
+      if (typeof sourcePaperCode !== 'string' || !/^\d{2,4}$/.test(sourcePaperCode) || codes.has(sourcePaperCode)) {
+        throw new Error('Tệp có mã đề thiếu, sai hoặc trùng.');
+      }
+      codes.add(sourcePaperCode);
+      if (!Array.isArray(paper.questions) || paper.questions.length !== layout.total) {
+        throw new Error(`Mã đề ${sourcePaperCode} cần đúng ${layout.total} câu theo cấu hình đã lưu.`);
+      }
+      const questions = paper.questions.map((item, index) => {
+        if (!item || item.order !== index + 1 || typeof item.content !== 'string' || !item.content.trim() ||
+            !Array.isArray(item.answers) || item.answers.length < 2 || item.answers.length > 4 ||
+            item.answers.some(answer => typeof answer !== 'string' || !answer.trim()) ||
+            !Number.isInteger(item.correctAnswer) || item.correctAnswer < 1 || item.correctAnswer > item.answers.length ||
+            typeof item.isLiet !== 'boolean') {
+          throw new Error(`Mã đề ${sourcePaperCode}, câu ${index + 1} còn thiếu nội dung hoặc đáp án hợp lệ.`);
+        }
+        const imageUrl = item.imageUrl || '';
+        if (typeof imageUrl !== 'string' || (imageUrl && !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(imageUrl))) {
+          throw new Error(`Mã đề ${sourcePaperCode}, câu ${index + 1} có ảnh sai định dạng.`);
+        }
+        return { content: item.content, answers: item.answers, correctAnswer: item.correctAnswer,
+          isLiet: item.isLiet, imageUrl, groupIndex: 0, order: item.order };
+      });
+      if (questions.filter(isLietQuestion).length !== layout.criticalCount) {
+        throw new Error(`Mã đề ${sourcePaperCode} cần đúng ${layout.criticalCount} câu điểm liệt theo cấu hình đã lưu.`);
+      }
+      const details = { sourcePaperCode, totalQuestions: layout.total, criticalCount: layout.criticalCount,
+        durationSeconds, passScore, passRequireLiet: set.passRequireLiet !== false, grading, groupDetails: [] };
+      const parts = splitSnapshot(questions);
+      writes += parts.length;
+      bytes += parts.reduce((sum, part) => sum + encoder.encode(JSON.stringify(part)).length + 1280, 0);
+      if (writes > maxWrites || bytes > maxRequestBytes) {
+        throw new Error('Tệp vượt dung lượng ghi một lượt. Hãy chia thành nhiều tệp JSON nhỏ hơn.');
+      }
+      return { details, parts };
+    });
+  }
+
+  async function appendPapers(db, setRef, requestId, drafts, importedSource = null, initial = null) {
     const papers = setRef.collection(collectionName);
     const receiptRef = papers.doc('generation-' + requestId);
     try {
@@ -694,12 +751,21 @@ const ExamPapers = (() => {
         const receipt = await transaction.get(receiptRef);
         if (receipt.exists) return receipt.data();
         const set = await transaction.get(setRef);
-        if (!set.exists) throw new Error('Bộ đề không còn tồn tại.');
-        if (set.data().deletingFixedPapers === true) throw new Error('Bộ đề đang được xóa.');
-        const first = count(set.data()) + 1;
-        const last = first + drafts.length - 1;
+        if (initial && set.exists) throw new Error('Mã đã tồn tại!');
+        if (!initial && !set.exists) throw new Error('Bộ đề không còn tồn tại.');
+        const current = initial ? initial.set : set.data();
+        if (current.deletingFixedPapers === true) throw new Error('Bộ đề đang được xóa.');
+        const demos = initial?.demoRefs.length
+          ? await Promise.all(initial.demoRefs.map(ref => transaction.get(ref))) : [];
+        const existingCodes = Array.isArray(current.importedFixedPaperCodes) ? current.importedFixedPaperCodes : [];
+        const papersToSave = importedSource ? draftImportedPapers(current, importedSource, demos.length) : drafts;
+        const importedCodes = importedSource ? papersToSave.map(paper => paper.details.sourcePaperCode) : [];
+        const duplicate = importedCodes.find(code => existingCodes.includes(code));
+        if (duplicate) throw new Error(`Mã đề gốc ${duplicate} đã được nhập vào bộ đề này.`);
+        const first = count(current) + 1;
+        const last = first + papersToSave.length - 1;
         if (!Number.isSafeInteger(last)) throw new Error('Số thứ tự đề đã vượt giới hạn.');
-        drafts.forEach(({ details, parts }, offset) => {
+        papersToSave.forEach(({ details, parts }, offset) => {
           const number = first + offset;
           transaction.set(papers.doc(String(number)), {
             type: 'paper', number, ...details, partCount: parts.length, data: parts[0]
@@ -710,7 +776,16 @@ const ExamPapers = (() => {
         });
         const result = { type: 'generation', first, last };
         transaction.set(receiptRef, result);
-        transaction.update(setRef, { fixedPaperCount: last });
+        const updates = { fixedPaperCount: last,
+          ...(importedSource ? { importedFixedPaperCodes: existingCodes.concat(importedCodes) } : {}) };
+        if (initial) {
+          transaction.set(setRef, { ...current, ...updates });
+          for (const demo of demos) {
+            if (demo.exists && demo.data().isGuestDemo === true) transaction.update(demo.ref, { isGuestDemo: false });
+          }
+        } else {
+          transaction.update(setRef, updates);
+        }
         return result;
       });
     } catch (error) {
@@ -766,7 +841,7 @@ const ExamPapers = (() => {
   }
 
   return { collectionName, maxCreateCount, count, label, fillOptions, loadQuestionsForSet, buildExamQuestions,
-    draftPapers, appendPapers, readHeader, readPaper };
+    draftPapers, draftImportedPapers, appendPapers, readHeader, readPaper };
 })();
 </script>
 <style>
@@ -2815,6 +2890,35 @@ const LIVE_MONITOR_CSS = `
 
         </div>
 
+        <fieldset class="section-card" style="margin-bottom:20px;">
+          <legend>Hình thức bộ đề</legend>
+          <label style="margin-right:18px;">
+            <input type="radio" name="newSetMode" value="random" id="newSetRandom" checked onchange="toggleNewSetMode()"> Đề tổ hợp
+          </label>
+          <label>
+            <input type="radio" name="newSetMode" value="fixed" id="newSetFixed" onchange="toggleNewSetMode()"> Đề cố định
+          </label>
+        </fieldset>
+
+        <section id="newFixedPapers" class="section-card" style="margin-bottom:20px;" hidden>
+          <h4>Đề cố định</h4>
+          <div class="form-row">
+            <label class="form-group" for="newFixedExamTime">Thời gian làm bài (phút)
+              <input type="number" id="newFixedExamTime" min="1" max="180" step="1" value="20">
+            </label>
+            <label class="form-group" for="newFixedPassScore">Số câu đúng tối thiểu
+              <input type="number" id="newFixedPassScore" min="1" step="1">
+            </label>
+          </div>
+          <label><input type="checkbox" id="newFixedPassRequireLiet" checked> Phải trả lời đúng câu điểm liệt để đạt</label>
+          <div style="margin-top:12px;">
+            <label for="newFixedFiles">Tệp đề cố định (Excel hoặc JSON)</label>
+            <input type="file" id="newFixedFiles" accept=".xlsx,.json" multiple onchange="previewNewFixedFiles(this)">
+          </div>
+          <p id="newFixedFilesStatus" role="status">Chọn một hoặc nhiều tệp để nhập.</p>
+        </section>
+
+        <section id="newRandomQuestions">
         <!-- Nhóm câu hỏi -->
 
         <div style="background:rgba(25,135,84,0.05);border:2px solid var(--success);border-radius:var(--radius);padding:20px;margin-bottom:20px;">
@@ -2875,6 +2979,8 @@ const LIVE_MONITOR_CSS = `
 
         </div>
 
+        </section>
+
         <div style="background:rgba(255,193,7,0.06);border:2px solid #ffc107;border-radius:var(--radius);
 
           padding:16px 20px;margin-bottom:20px;">
@@ -2923,7 +3029,7 @@ const LIVE_MONITOR_CSS = `
 
           <button class="btn btn-secondary" onclick="backToQuestionSets()" style="padding:12px 24px;font-size:14px;">Hủy bỏ</button>
 
-          <button class="btn btn-success" onclick="saveNewQuestionSet()" style="padding:12px 28px;font-size:15px;font-weight:700;">💾 Tạo bộ đề</button>
+          <button id="saveNewSetBtn" class="btn btn-success" onclick="saveNewQuestionSet()" style="padding:12px 28px;font-size:15px;font-weight:700;">💾 Tạo bộ đề</button>
 
         </div>
 
@@ -3158,7 +3264,7 @@ const LIVE_MONITOR_CSS = `
         
 
         <!-- Cấu hình nhóm -->
-
+        <section id="configRandomGroups">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
 
           <h4 style="margin:0;">📚 Phân bổ nhóm câu hỏi</h4>
@@ -3182,22 +3288,25 @@ const LIVE_MONITOR_CSS = `
         </div>
 
         <div id="configGroupsContainer"></div>
+        </section>
 
         <section class="section-card" style="margin-top:16px;" aria-labelledby="configFixedPaperTitle">
           <h4 id="configFixedPaperTitle" class="section-title">Đề cố định</h4>
           <div class="fixed-paper-controls">
             <label for="configFixedMode">Hình thức làm bài
-              <select id="configFixedMode">
+              <select id="configFixedMode" onchange="toggleConfigFixedMode()">
                 <option value="random">Tổ hợp ngẫu nhiên</option>
                 <option value="fixed">Dùng đề cố định</option>
               </select>
             </label>
-            <label for="fixedPaperAmount">Số đề tạo thêm
+            <label id="fixedPaperGenerateAmount" for="fixedPaperAmount">Số đề tạo thêm
               <input type="number" id="fixedPaperAmount" min="1" step="1" value="1">
             </label>
             <button type="button" id="createFixedPapersBtn" class="btn btn-primary" onclick="createFixedPapers()">Tạo thêm đề</button>
+            <button type="button" id="importFixedPapersBtn" class="btn btn-outline" onclick="document.getElementById('fixedPapersFile').click()">Nhập đề cố định (Excel/JSON)</button>
+            <input type="file" id="fixedPapersFile" accept=".xlsx,.json,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden onchange="importFixedPapers(this)">
           </div>
-          <p class="fixed-paper-help">Mỗi đề lấy theo cơ cấu đã lưu. Khi chọn Dùng đề cố định, bấm Lưu cấu hình để áp dụng.</p>
+          <p id="fixedPaperHelp" class="fixed-paper-help">Đổi hình thức bằng nút Lưu cấu hình. Tệp nhập thêm được xếp sau đề cuối cùng.</p>
           <p id="fixedPaperStatus" class="fixed-paper-help" role="status"></p>
           <div id="fixedPaperExisting" hidden>
             <div class="fixed-paper-controls">
@@ -3221,7 +3330,7 @@ const LIVE_MONITOR_CSS = `
 
             <div>Tổng câu/đề: <b id="configSummaryTotal">0</b></div>
 
-            <div>Số nhóm: <b id="configSummaryGroups">0</b></div>
+            <div id="configSummaryGroupRow">Số nhóm: <b id="configSummaryGroups">0</b></div>
 
             <div>Thời gian: <b id="configSummaryTime">19</b> phút</div>
 
@@ -9083,7 +9192,7 @@ function loadQuestionSets() {
 
                 <td><b style="color:var(--accent)">${s.actualCount !== undefined ? s.actualCount : (s.totalQuestions || 0)}</b></td>
 
-                <td>${s.groups || 0}</td>
+                <td>${s.fixedPapersEnabled === true ? '—' : (s.groups || 0)}</td>
 
                 <td>${s.examTime || '-'} phút</td>
 
@@ -9095,9 +9204,10 @@ function loadQuestionSets() {
 
                     <button class="btn btn-info btn-sm" onclick="showConfigPage('${escapeHtml(s.code)}')" title="Cài đặt">⚙</button>
 
-                    <button class="btn btn-primary btn-sm" onclick="showViewQuestionsPage('${escapeHtml(s.code)}')" title="Xem câu hỏi">👁</button>
-
-                    <button class="btn btn-success btn-sm" onclick="showAddQuestionsPage('${escapeHtml(s.code)}')" title="Thêm câu hỏi">➕</button>
+                    ${s.fixedPapersEnabled === true
+                        ? `<button class="btn btn-success btn-sm" onclick="showConfigPage('${escapeHtml(s.code)}'); document.getElementById('configFixedPaperTitle').scrollIntoView()" title="Quản lý đề cố định">Đề cố định</button>`
+                        : `<button class="btn btn-primary btn-sm" onclick="showViewQuestionsPage('${escapeHtml(s.code)}')" title="Xem câu hỏi">👁</button>
+                           <button class="btn btn-success btn-sm" onclick="showAddQuestionsPage('${escapeHtml(s.code)}')" title="Thêm câu hỏi">➕</button>`}
 
                     <button class="btn btn-danger btn-sm" onclick="deleteSet('${escapeHtml(s.code)}')" title="Xóa">🗑</button>
 
@@ -9237,7 +9347,61 @@ function showAddSetPage() {
     document.getElementById('setExamType').value = currentExamType;
 
     addGroupInput();
+    document.getElementById('newSetRandom').checked = true;
+    document.getElementById('newFixedFiles').value = '';
+    document.getElementById('newFixedExamTime').value = '20';
+    document.getElementById('newFixedPassScore').value = '';
+    document.getElementById('newFixedPassRequireLiet').checked = true;
+    previewNewFixedFiles(document.getElementById('newFixedFiles'));
+    toggleNewSetMode();
 
+}
+
+function toggleNewSetMode() {
+    const fixed = document.getElementById('newSetFixed').checked;
+    document.getElementById('newFixedPapers').hidden = !fixed;
+    document.getElementById('newRandomQuestions').hidden = fixed;
+    renderNewSetFixedState();
+    updateAddSetSummary();
+}
+
+let newFixedFilesRequest = 0;
+let newFixedPapers = [];
+let newFixedFilesLoading = false;
+
+function renderNewSetFixedState() {
+    document.getElementById('saveNewSetBtn').disabled = newSetSaving ||
+        (document.getElementById('newSetFixed').checked && (newFixedFilesLoading || !newFixedPapers.length));
+}
+
+async function previewNewFixedFiles(input) {
+    const request = ++newFixedFilesRequest;
+    const files = Array.from(input.files);
+    const status = document.getElementById('newFixedFilesStatus');
+    newFixedPapers = [];
+    newFixedFilesLoading = files.length > 0;
+    renderNewSetFixedState();
+    status.textContent = files.length ? 'Đang đọc các tệp đề…' : 'Chọn một hoặc nhiều tệp để nhập.';
+    if (!files.length) return;
+    try {
+        const { papers } = await readFixedPaperFiles(files);
+        if (request !== newFixedFilesRequest) return;
+        const total = papers[0].questions?.length;
+        if (!Number.isSafeInteger(total) || total < 1) throw new Error('Tệp chưa có câu hỏi.');
+        const critical = papers[0].questions.filter(question => question?.isLiet === true).length;
+        ExamPapers.draftImportedPapers({ totalQuestions: total, lietCount: critical,
+            lietSeparateCount: 0, examTime: 20, passScore: total }, papers);
+        newFixedPapers = papers;
+        document.getElementById('newFixedPassScore').max = total;
+        status.textContent = `Đã đọc ${papers.length} đề. Mỗi đề có ${total} câu và ${critical} câu điểm liệt. Mã gốc ${papers.map(paper => paper.sourceCode).join(', ')}.`;
+    } catch (error) {
+        if (request === newFixedFilesRequest) status.textContent = error.message;
+    } finally {
+        if (request === newFixedFilesRequest) {
+            newFixedFilesLoading = false;
+            renderNewSetFixedState();
+        }
+    }
 }
 
 function addGroupInput() {
@@ -9338,7 +9502,7 @@ function updateAddSetSummary() {
 
     const s = document.getElementById('summaryBox');
 
-    if (n > 0) {
+    if (n > 0 && !document.getElementById('newSetFixed').checked) {
 
         s.style.display = 'block';
 
@@ -9350,7 +9514,11 @@ function updateAddSetSummary() {
 
 }
 
+let newSetSaving = false;
+
 async function saveNewQuestionSet() {
+    if (newSetSaving) return;
+    const fixed = document.getElementById('newSetFixed').checked;
 
     const name = document.getElementById('setName').value.trim();
 
@@ -9370,7 +9538,7 @@ async function saveNewQuestionSet() {
 
     
 
-    const nameInputs = document.querySelectorAll('.group-name');
+    const nameInputs = fixed ? [] : document.querySelectorAll('#groupsContainer .group-name');
 
     const groups = [];
 
@@ -9386,56 +9554,69 @@ async function saveNewQuestionSet() {
 
     
 
-    showLoading('Đang lưu...');
-
-    try {
-
-        const isGuestDemo = document.getElementById('isGuestDemoCheck')?.checked || false;
-
-        if (isGuestDemo) {
-
-            // Bỏ flag demo của set cũ
-
-            const oldDemos = await db.collection('questionSets').where('isGuestDemo','==',true).get();
-
-            if (!oldDemos.empty) {
-
-                const batchDemo = db.batch();
-
-                oldDemos.forEach(d => batchDemo.update(d.ref, { isGuestDemo: false }));
-
-                await batchDemo.commit();
-
-                allQuestionSets.forEach(s => { s.isGuestDemo = false; });
-
-            }
-
+    const initialPapers = fixed ? newFixedPapers : null;
+    let totalQuestions = 0, examTime = 20, passScore = 0, lietCount = hasLiet ? 1 : 0;
+    const passRequireLiet = !fixed || document.getElementById('newFixedPassRequireLiet').checked;
+    if (fixed) {
+        if (!initialPapers.length || newFixedFilesLoading) return showToast('Hãy chọn tệp đề cố định.', 'error');
+        totalQuestions = initialPapers[0].questions.length;
+        lietCount = initialPapers[0].questions.filter(isLietQuestion).length;
+        examTime = Number(document.getElementById('newFixedExamTime').value);
+        passScore = Number(document.getElementById('newFixedPassScore').value);
+        if (!Number.isSafeInteger(examTime) || examTime < 1 || examTime > 180) {
+            return showToast('Thời gian làm bài phải từ 1 đến 180 phút.', 'error');
         }
+        if (!Number.isSafeInteger(passScore) || passScore < 1 || passScore > totalQuestions) {
+            return showToast(`Nhập số câu đúng tối thiểu từ 1 đến ${totalQuestions}.`, 'error');
+        }
+    }
 
+    newSetSaving = true;
+    renderNewSetFixedState();
+    showLoading('Đang lưu...');
+    try {
+        const isGuestDemo = document.getElementById('isGuestDemoCheck')?.checked || false;
+        const reference = db.collection('questionSets').doc(code);
         const setData = {
-
             code, name, description, examType, groups: groups.length, groupDetails: groups,
-
-            totalQuestions: 0, examTime: 20, passScore: 0, passRequireLiet: true,
-
-            status: 'active', lietQuestion: hasLiet ? 1 : 0, lietCount: hasLiet ? 1 : 0, lietSeparateCount: 0,
-
-            isGuestDemo: isGuestDemo,
-
+            totalQuestions, examTime, passScore, passRequireLiet,
+            status: 'active', lietQuestion: lietCount, lietCount, lietSeparateCount: 0,
+            isGuestDemo, fixedPapersEnabled: fixed,
             createdAt: firebase.firestore.FieldValue.serverTimestamp()
-
         };
-
-        await db.collection('questionSets').doc(code).set(setData);
-
-        allQuestionSets.unshift({ ...setData, createdAt: new Date() });
-
-        markPracticePublication(); showToast('Tạo bộ đề thành công!', 'success');
-
-        backToQuestionSets(); loadQuestionSets(); loadDashboard();
-
-    } catch (e) { showToast('Lỗi: ' + e.message, 'error'); } finally { hideLoading(); }
-
+        const demos = isGuestDemo ? await db.collection('questionSets').where('isGuestDemo','==',true).get() : null;
+        const demoRefs = demos ? demos.docs.filter(doc => doc.id !== code).map(doc => doc.ref) : [];
+        if (fixed) {
+            const receipt = await fixedPaperReceipt({ code, name, description, examType, examTime, passScore,
+                passRequireLiet, isGuestDemo, papers: initialPapers });
+            const result = await ExamPapers.appendPapers(db, reference, receipt, null, initialPapers, {
+                set: setData, demoRefs
+            });
+            setData.fixedPaperCount = result.last;
+        } else {
+            await db.runTransaction(async transaction => {
+                const existing = await transaction.get(reference);
+                if (existing.exists) throw new Error('Mã đã tồn tại!');
+                const previousDemos = await Promise.all(demoRefs.map(ref => transaction.get(ref)));
+                for (const demo of previousDemos) {
+                    if (demo.exists && demo.data().isGuestDemo === true) transaction.update(demo.ref, { isGuestDemo: false });
+                }
+                transaction.set(reference, setData);
+            });
+        }
+        if (isGuestDemo) allQuestionSets.forEach(set => { set.isGuestDemo = false; });
+        allQuestionSets.unshift({ ...setData, id: code, createdAt: new Date() });
+        markPracticePublication();
+        showToast('Tạo bộ đề thành công!', 'success');
+        if (fixed) showConfigPage(code);
+        else { backToQuestionSets(); loadQuestionSets(); loadDashboard(); }
+    } catch (error) {
+        showToast(practiceExportError(error), 'error');
+    } finally {
+        newSetSaving = false;
+        renderNewSetFixedState();
+        hideLoading();
+    }
 }
 
 async function deleteSet(code) {
@@ -9546,6 +9727,7 @@ function showConfigPage(code) {
     });
     loadConfigGrading(s.grading);
     document.getElementById('configFixedMode').value = s.fixedPapersEnabled === true ? 'fixed' : 'random';
+    toggleConfigFixedMode();
     document.getElementById('fixedPaperAmount').value = '1';
     document.getElementById('fixedPaperAmount').max = ExamPapers.maxCreateCount;
     renderFixedPaperConfig(s);
@@ -9555,6 +9737,14 @@ function showConfigPage(code) {
     document.getElementById('configLietPreview').style.display = 'none';
     document.getElementById('saveLietBtn').style.display = 'none';
     pendingLietQuestions = [];
+}
+
+function toggleConfigFixedMode() {
+    const fixed = document.getElementById('configFixedMode').value === 'fixed';
+    document.getElementById('configRandomGroups').hidden = fixed;
+    document.getElementById('configSummaryGroupRow').hidden = fixed;
+    document.getElementById('fixedPaperGenerateAmount').hidden = fixed;
+    document.getElementById('createFixedPapersBtn').hidden = fixed;
 }
 
 const pendingFixedPaperGenerations = new Map();
@@ -9575,6 +9765,7 @@ function renderFixedPaperConfig(set) {
     amount.disabled = Boolean(pending) || fixedPaperCreationBusy;
     const button = document.getElementById('createFixedPapersBtn');
     button.disabled = fixedPaperCreationBusy;
+    document.getElementById('importFixedPapersBtn').disabled = fixedPaperCreationBusy;
     button.textContent = pending ? 'Thử lưu lại' : 'Tạo thêm đề';
     clearFixedPaperPreview();
 }
@@ -9593,6 +9784,7 @@ async function createFixedPapers() {
     fixedPaperCreationBusy = true;
     input.disabled = true;
     button.disabled = true;
+    document.getElementById('importFixedPapersBtn').disabled = true;
     showLoading('Đang tạo đề cố định...');
     try {
         const ref = db.collection('questionSets').doc(setId);
@@ -9628,6 +9820,127 @@ async function createFixedPapers() {
         input.disabled = retry;
         button.disabled = false;
         button.textContent = retry ? 'Thử lưu lại' : 'Tạo thêm đề';
+        document.getElementById('importFixedPapersBtn').disabled = false;
+        hideLoading();
+    }
+}
+
+function parseFixedPapersWorkbook(data) {
+    if (typeof XLSX === 'undefined') throw new Error('Chưa tải được thư viện Excel. Hãy thử lại hoặc dùng tệp JSON.');
+    const workbook = XLSX.read(data, { type: 'array' });
+    const sheet = workbook.Sheets['Đề cố định'];
+    if (!sheet) throw new Error('Tệp Excel thiếu trang Đề cố định.');
+    const bounds = XLSX.utils.decode_range(sheet['!ref'] || 'B6:J6');
+    const rows = XLSX.utils.sheet_to_json(sheet, {
+        header: 1, range: 'B6:J' + Math.max(6, bounds.e.r + 1), defval: '', blankrows: false
+    });
+    const expected = ['Mã đề', 'Câu', 'Nội dung', 'Phương án 1', 'Phương án 2', 'Phương án 3', 'Phương án 4', 'Đáp án', 'Điểm liệt'];
+    if (!rows.length || expected.some((label, index) => rows[0][index] !== label)) {
+        throw new Error('Hàng tiêu đề của trang Đề cố định khác mẫu.');
+    }
+
+    const papers = new Map();
+    const indexed = new Map();
+    for (const [rawCode, rawOrder, content, a1, a2, a3, a4, correct, critical] of rows.slice(1)) {
+        const code = String(rawCode).trim().padStart(2, '0');
+        const order = Number(rawOrder);
+        const key = code + ':' + order;
+        if (!/^\d{2,4}$/.test(code) || !String(rawCode).trim() || !Number.isInteger(order) ||
+            order < 1 || indexed.has(key) || (critical !== '' && critical !== '*')) {
+            throw new Error('Mã đề, số câu hoặc dấu điểm liệt không hợp lệ ở dòng ' + key + '.');
+        }
+        const answers = [a1, a2, a3, a4].map(value => String(value).trim());
+        while (answers.length && answers.at(-1) === '') answers.pop();
+        const question = { order, content: String(content).trim(), answers, correctAnswer: Number(correct),
+            isLiet: critical === '*', imageUrl: '' };
+        if (!papers.has(code)) papers.set(code, { sourceCode: code, questions: [] });
+        papers.get(code).questions.push(question);
+        indexed.set(key, question);
+    }
+
+    const images = workbook.Sheets['Ảnh'];
+    if (!images) throw new Error('Tệp Excel thiếu trang Ảnh.');
+    const imageBounds = XLSX.utils.decode_range(images['!ref'] || 'A2:D2');
+    const imageRows = XLSX.utils.sheet_to_json(images, {
+        header: 1, range: 'A2:D' + Math.max(2, imageBounds.e.r + 1), defval: '', blankrows: false
+    });
+    const imageHeader = ['Mã đề', 'Câu', 'Phần', 'Dữ liệu ảnh'];
+    if (!imageRows.length || imageHeader.some((label, index) => imageRows[0][index] !== label)) {
+        throw new Error('Hàng tiêu đề của trang Ảnh khác mẫu.');
+    }
+    const imageParts = new Map();
+    for (const [rawCode, rawOrder, rawPart, chunk] of imageRows.slice(1)) {
+        const key = String(rawCode).trim().padStart(2, '0') + ':' + Number(rawOrder);
+        if (!indexed.has(key) || typeof chunk !== 'string' || !chunk) {
+            throw new Error('Không ghép được ảnh với câu ' + key + '.');
+        }
+        if (!imageParts.has(key)) imageParts.set(key, []);
+        const parts = imageParts.get(key);
+        if (Number(rawPart) !== parts.length + 1) throw new Error('Thiếu hoặc sai thứ tự phần ảnh của câu ' + key + '.');
+        parts.push(chunk);
+    }
+    for (const [key, parts] of imageParts) indexed.get(key).imageUrl = parts.join('');
+    return { schemaVersion: 1, papers: [...papers.values()] };
+}
+
+async function readFixedPaperFiles(files) {
+    const maxBytes = 8 * 1024 * 1024;
+    if (files.reduce((bytes, file) => bytes + file.size, 0) > maxBytes) {
+        throw new Error('Các tệp quá lớn. Hãy nhập theo nhiều lượt.');
+    }
+    const papers = [];
+    let originalJSON = null;
+    for (const file of files) {
+        const data = await file.arrayBuffer();
+        const excel = /\.xlsx$/i.test(file.name);
+        const payload = excel ? parseFixedPapersWorkbook(data) : JSON.parse(new TextDecoder().decode(data));
+        if (payload?.schemaVersion !== 1 || !Array.isArray(payload.papers) || !payload.papers.length) {
+            throw new Error(`Tệp ${file.name} không đúng định dạng nhập đề cố định.`);
+        }
+        if (!excel && files.length === 1) originalJSON = data;
+        papers.push(...payload.papers);
+    }
+    if (!papers.length || papers.length > ExamPapers.maxCreateCount) throw new Error('Số đề nhập trong một lượt không hợp lệ.');
+    papers.sort((a, b) => Number(a?.sourceCode) - Number(b?.sourceCode));
+    return { papers, originalJSON };
+}
+
+async function fixedPaperReceipt(payload, bytes = null) {
+    const digest = await crypto.subtle.digest('SHA-256', bytes || new TextEncoder().encode(JSON.stringify(payload)));
+    return 'import-' + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function importFixedPapers(input) {
+    const files = Array.from(input.files);
+    input.value = '';
+    const set = allQuestionSets.find(item => item.code === currentSetForQuestions);
+    if (!files.length || !set || fixedPaperCreationBusy) return;
+    fixedPaperCreationBusy = true;
+    document.getElementById('createFixedPapersBtn').disabled = true;
+    document.getElementById('importFixedPapersBtn').disabled = true;
+    try {
+        const { papers, originalJSON } = await readFixedPaperFiles(files);
+        const ref = db.collection('questionSets').doc(set.id || set.code);
+        const snapshot = await ref.get({ source: 'server' });
+        if (!snapshot.exists) throw new Error('Bộ đề không còn tồn tại.');
+        const drafts = ExamPapers.draftImportedPapers(snapshot.data(), papers);
+        const codes = drafts.map(draft => draft.details.sourcePaperCode).join(', ');
+        const ok = await showConfirm('Nhập đề cố định', `Thêm ${drafts.length} đề (mã gốc ${codes}) vào “${set.name}”?`);
+        if (!ok || currentSetForQuestions !== set.code) return;
+        showLoading('Đang nhập đề cố định...');
+        const receipt = await fixedPaperReceipt({ schemaVersion: 1, papers }, originalJSON);
+        const result = await ExamPapers.appendPapers(db, ref, receipt, null, papers);
+        set.fixedPaperCount = Math.max(ExamPapers.count(set), result.last);
+        markPracticePublication();
+        showToast(`Đã lưu ${drafts.length} đề tại vị trí ${result.first}–${result.last}.`, 'success');
+    } catch (error) {
+        const message = error instanceof SyntaxError ? 'Không đọc được nội dung tệp đề.' : practiceExportError(error);
+        showToast(message, 'error');
+    } finally {
+        fixedPaperCreationBusy = false;
+        if (currentSetForQuestions === set.code) renderFixedPaperConfig(set);
+        document.getElementById('createFixedPapersBtn').disabled = false;
+        document.getElementById('importFixedPapersBtn').disabled = false;
         hideLoading();
     }
 }
@@ -9652,6 +9965,7 @@ async function previewFixedPaper() {
         if (version !== fixedPaperPreviewRequest) return;
         const summary = document.createElement('strong');
         summary.textContent = `${ExamPapers.label(number)} · ${paper.totalQuestions} câu · ${formatExamDuration(paper.durationSeconds)} · Đạt từ ${paper.passScore} câu đúng`;
+        if (paper.sourcePaperCode) summary.append(` · Mã đề gốc ${paper.sourcePaperCode}`);
         const list = document.createElement('ol');
         for (const question of paper.questions) {
             const item = document.createElement('li');
@@ -10085,7 +10399,7 @@ async function saveQuestionSetConfig() {
     if (passScore > totalQuestions) return showToast('Số câu đạt không thể > tổng câu!', 'error');
     if (hasLiet && lietCount < 1) return showToast('Hãy nhập số câu điểm liệt trong đề.', 'error');
 
-    const groupNameInputs = [...document.querySelectorAll('.group-name-input')];
+    const groupNameInputs = useFixedPapers ? [] : [...document.querySelectorAll('.group-name-input')];
     const groupCountInputs = [...document.querySelectorAll('.group-count')];
     for (const [index, input] of groupNameInputs.entries()) {
         if (!input.value.trim()) {
@@ -10094,7 +10408,7 @@ async function saveQuestionSetConfig() {
             return;
         }
     }
-    const groupDetails = groupNameInputs.map((input, index) => ({
+    const groupDetails = useFixedPapers ? (s.groupDetails || []) : groupNameInputs.map((input, index) => ({
         ...s.groupDetails?.[index],
         name: input.value.trim(),
         count: Number(groupCountInputs[index].value)
@@ -10103,7 +10417,7 @@ async function saveQuestionSetConfig() {
 
     showLoading('Đang lưu cấu hình...');
     try {
-        getExamQuestionLayout(draft);
+        getExamQuestionLayout(useFixedPapers ? { ...draft, groupDetails: [] } : draft);
         const grading = readConfigGrading(draft, s.grading);
         const ref = db.collection('questionSets').doc(s.id || code);
         if (useFixedPapers) {
