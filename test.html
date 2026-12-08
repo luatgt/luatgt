@@ -2560,6 +2560,7 @@ const ExamPapers = (() => {
       const report = {
         ...draft.snapshot, category: type.value, comment: details,
         reporterUid: user.uid, studentCode: IS_STUDENT ? studentCode : '',
+        ...(IS_STUDENT && studentCode && studentName.trim() ? { studentName: studentName.trim().slice(0, 250) } : {}),
         status: 'new', createdAt: firebase.firestore.FieldValue.serverTimestamp()
       };
       const saved = await saveQuestionReport(draft.ref, report);
