@@ -4,8 +4,10 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚗</text></svg>">
   <meta charset="UTF-8">
   <script>
+    const PUBLIC_PRACTICE_MODE = new URLSearchParams(location.search).get('onluyen') === '1';
     // AUTH GUARD
     (function () {
+      if (PUBLIC_PRACTICE_MODE) return;
       var ut = localStorage.getItem('userType');
       if (ut !== 'student' && ut !== 'guest') {
         localStorage.setItem('redirectAfterLogin', 'test.html');
@@ -375,10 +377,7 @@ function getExamQuestionLayout(set, defaultTotal = 0) {
 
 function validateExamGrading(config, totalQuestions, durationSeconds) {
   if (config?.enabled !== true) return null;
-  const { passPoints, rules } = config;
-  if (!Number.isFinite(passPoints) || passPoints <= 0 || passPoints > EXAM_POINT_SCALE) {
-    throw new Error('Điểm đạt phải lớn hơn 0 và không vượt quá 10.');
-  }
+  const { rules } = config;
   if (!Array.isArray(rules) || rules.length === 0) throw new Error('Hãy thêm ít nhất một quy tắc chấm điểm.');
 
   const usedConditions = new Set();
@@ -399,10 +398,7 @@ function validateExamGrading(config, totalQuestions, durationSeconds) {
     usedConditions.add(condition);
     return { minCorrect, maxSeconds, points };
   });
-  if (!checkedRules.some(rule => rule.points >= passPoints)) {
-    throw new Error('Cần có ít nhất một quy tắc cho điểm bằng hoặc cao hơn ngưỡng đạt.');
-  }
-  return { enabled: true, passPoints, rules: checkedRules };
+  return { enabled: true, rules: checkedRules };
 }
 
 function evaluateExamGrading(grading, correct, elapsedMs) {
@@ -414,12 +410,12 @@ function evaluateExamGrading(grading, correct, elapsedMs) {
       matchedRule = rule;
     }
   }
-  return { points: matchedRule?.points ?? 0, passPoints: grading.passPoints, matchedRule, elapsedMs };
+  return { points: matchedRule?.points ?? 0, matchedRule, elapsedMs };
 }
 
 function describeExamGrading(result) {
   const rule = result?.matchedRule;
-  if (!rule) return 'Bài làm chưa đạt điều kiện của quy tắc nào.';
+  if (!rule) return 'Điểm 0 vì bài làm chưa khớp quy tắc chấm điểm nào.';
   const time = rule.maxSeconds === null ? '' : ` · tối đa ${formatExamDuration(rule.maxSeconds)}`;
   return `Từ ${rule.minCorrect} câu đúng${time}`;
 }
@@ -1542,7 +1538,7 @@ const ExamPapers = (() => {
     </div>
     <div class="clock-box" id="liveClock">--:--:--</div>
     <div class="header-btns" id="headerBtns">
-      <button class="btn-header btn-back" onclick="location.href='exam.html'">⬅ Quay lại</button>
+      <button class="btn-header btn-back" onclick="location.href=PUBLIC_PRACTICE_MODE?'index.html':'exam.html'">⬅ Quay lại</button>
       <button class="btn-header btn-logout" onclick="showConfirmLogout()">Đăng xuất</button>
     </div>
   </header>
@@ -1864,7 +1860,7 @@ const ExamPapers = (() => {
         <div id="resBreakdown"></div>
       </div>
       <div class="result-actions">
-        <button class="btn-home" onclick="location.href='exam.html'">Về trang chủ</button>
+        <button class="btn-home" id="resultReturnButton" onclick="returnAfterPractice()">Về trang chủ</button>
       </div>
     </div>
   </div>
@@ -1901,17 +1897,20 @@ const ExamPapers = (() => {
   // FIREBASE INIT
   // ================================================================
   let db = null, auth = null;
-  try {
-    if (!firebase.apps.length) {
-      firebase.initializeApp({
-        apiKey: "AIzaSyBGivIEsyBLsLs0CqRvwmwceG26duZbWlM",
-        authDomain: "thi-luat-giao-thong.firebaseapp.com",
-        projectId: "thi-luat-giao-thong"
-      });
-    }
-    db   = firebase.firestore();
-    auth = firebase.auth();
-  } catch (e) { console.error("Firebase init:", e); }
+  function initializeExamFirebase() {
+    try {
+      if (!firebase.apps.length) {
+        firebase.initializeApp({
+          apiKey: "AIzaSyBGivIEsyBLsLs0CqRvwmwceG26duZbWlM",
+          authDomain: "thi-luat-giao-thong.firebaseapp.com",
+          projectId: "thi-luat-giao-thong"
+        });
+      }
+      db   = firebase.firestore();
+      auth = firebase.auth();
+    } catch (e) { console.error("Firebase init:", e); }
+  }
+  if (!PUBLIC_PRACTICE_MODE) initializeExamFirebase();
 
   // ================================================================
   // UNSUB MANAGER
@@ -1928,7 +1927,7 @@ const ExamPapers = (() => {
   // ================================================================
   // AUTH INFO
   // ================================================================
-  const userType    = localStorage.getItem("userType");
+  const userType    = PUBLIC_PRACTICE_MODE ? "guest" : localStorage.getItem("userType");
   const studentCode = localStorage.getItem("studentCode") || "";
   const studentName = localStorage.getItem("studentName") || "";
   const studentUnit = localStorage.getItem("studentUnit") || "";
@@ -1943,8 +1942,21 @@ const ExamPapers = (() => {
   }
 
   let anonymousAuthPromise = null;
+  let practiceAuthReady = null;
   async function ensureAuth() {
+    if (PUBLIC_PRACTICE_MODE && !auth) {
+      initializeExamFirebase();
+      if (auth) {
+        practiceAuthReady = new Promise((resolve, reject) => {
+          const unsubscribe = auth.onAuthStateChanged(() => {
+            unsubscribe();
+            resolve();
+          }, reject);
+        });
+      }
+    }
     if (!auth) throw new Error("Auth chưa khởi tạo");
+    if (practiceAuthReady) await practiceAuthReady;
     if (auth.currentUser) return auth.currentUser;
     if (!anonymousAuthPromise) {
       anonymousAuthPromise = auth.signInAnonymously().then(credential => credential.user)
@@ -2005,7 +2017,11 @@ const ExamPapers = (() => {
     if (IS_GUEST) {
       document.getElementById("guestBanner").style.display = "flex";
       document.getElementById("studentBanner").style.display = "none";
-      await assignGuestSequentialNumber();
+      if (PUBLIC_PRACTICE_MODE) {
+        document.querySelector('#guestBanner .guest-seq-card').textContent = 'Ôn luyện công khai';
+      } else {
+        await assignGuestSequentialNumber();
+      }
     } else {
       document.getElementById("guestBanner").style.display = "none";
       document.getElementById("studentBanner").style.display = "flex";
@@ -2020,7 +2036,7 @@ const ExamPapers = (() => {
         safe("svCourse", studentCrs);
       }
     }
-    const info = IS_GUEST ? "Khách thi thử"
+    const info = IS_GUEST ? (PUBLIC_PRACTICE_MODE ? "Ôn luyện công khai" : "Khách thi thử")
       : `${studentName} (${studentCode})${studentUnit?" – "+studentUnit:""}`;
     const infoEl = document.getElementById("examStudentInfo");
     if (infoEl) infoEl.textContent = info;
@@ -2032,6 +2048,10 @@ const ExamPapers = (() => {
   function showConfirmLogout() { document.getElementById("confirmLogoutModal").classList.add("show"); }
   function closeConfirmLogout() { document.getElementById("confirmLogoutModal").classList.remove("show"); }
   async function doLogout() {
+    if (PUBLIC_PRACTICE_MODE) {
+      location.href = "index.html";
+      return;
+    }
     await _testPresence?.stop(true);
     try { if (auth?.currentUser) await auth.signOut(); } catch(_){}
     const keep = {};
@@ -2068,7 +2088,7 @@ const ExamPapers = (() => {
           <span class="meta-item pass">Đạt: ${esc(pass)}</span>
           ${liet ? `<span class="meta-item liet">Liệt: ${esc(liet)}</span>` : ''}`;
     return `
-      <div class="set-card ${type}" onclick="openSet('${esc(s.id)}')">
+      <div class="set-card ${type}" data-set-id="${esc(s.id)}" onclick="openSet(this.dataset.setId)">
         <span class="badge ${type==='oto'?'badge-oto':'badge-moto'}">${type==='oto'?'Ô tô':'Mô tô'}</span>
         <h3>${esc(s.name||s.title||'Đề thi')}</h3>
         <p>${esc(s.description||'Đề thi lý thuyết giao thông đường bộ')}</p>
@@ -2084,8 +2104,7 @@ const ExamPapers = (() => {
     safe("mQuestions", config.totalQuestions || config.questionCount || '—');
     safe("mTime", config.durationSeconds ? formatExamDuration(config.durationSeconds) : (minutes ? minutes + "'" : '—'));
     const passCount = config.passScore || config.minCorrect || "—";
-    const passPoints = config.grading?.enabled ? config.grading.passPoints : null;
-    safe("mPass", Number.isFinite(passPoints) ? `${passCount} câu · ${formatExamPoints(passPoints)} điểm` : passCount);
+    safe("mPass", passCount);
     const liet = getExamCriticalCount(config);
     const groupsEl = document.getElementById("mGroups");
     if (groupsEl) {
@@ -2147,7 +2166,8 @@ const ExamPapers = (() => {
     }
     status.textContent = 'Đang tải thông tin đề…';
     try {
-      const header = await ExamPapers.readHeader(db.collection('questionSets').doc(selectedSet.id), number);
+      const header = PUBLIC_PRACTICE_MODE ? getPublicPracticePaper(selectedSet, number)
+        : await ExamPapers.readHeader(db.collection('questionSets').doc(selectedSet.id), number);
       if (version !== fixedPaperChoiceRequest) return;
       renderExamDetails(header);
       status.textContent = '';
@@ -2162,7 +2182,94 @@ const ExamPapers = (() => {
     document.getElementById("examModal").classList.remove("show");
   }
 
+  function validatePublicPractice(data) {
+    if (data?.schemaVersion !== 1 || !Array.isArray(data.sets) || !Number.isFinite(Date.parse(data.publishedAt))) {
+      throw new Error('Tệp on-luyen-data.json không đúng định dạng xuất từ trang quản trị.');
+    }
+    const ids = new Set();
+    for (const set of data.sets) {
+      if (!set || typeof set.id !== 'string' || !set.id || ids.has(set.id) ||
+          (set.fixedPapersEnabled === true
+            ? !Array.isArray(set.papers) || !set.papers.length || set.papers.length !== ExamPapers.count(set)
+            : !Array.isArray(set.questions) || !set.questions.length)) {
+        throw new Error('Tệp ôn luyện có bộ đề thiếu dữ liệu. Hãy xuất và đăng tệp mới từ trang quản trị.');
+      }
+      ids.add(set.id);
+    }
+    return data;
+  }
+
+  async function loadPublicPractice() {
+    const url = new URL('on-luyen-data.json', location.href).href;
+    const cache = await globalThis.caches?.open('luatgt-public-practice-v1').catch(() => null);
+    let response;
+    try {
+      response = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(25000) });
+    } catch (_) {
+      // Dùng bản đã tải khi kết nối tới GitHub Pages bị gián đoạn.
+    }
+    if (response?.ok) {
+      const data = validatePublicPractice(await response.clone().json());
+      if (cache) await cache.put(url, response).catch(() => {});
+      return { data, fromCache: false };
+    }
+    if (response && (response.status === 404 || response.status === 410)) {
+      if (cache) await cache.delete(url).catch(() => {});
+      throw new Error('Chưa tìm thấy on-luyen-data.json. Hãy tải tệp lên cùng thư mục với test.html rồi chờ GitHub Pages cập nhật.');
+    }
+    const previous = cache ? await cache.match(url).catch(() => null) : null;
+    if (previous) return { data: validatePublicPractice(await previous.json()), fromCache: true };
+    throw new Error('Chưa tải được dữ liệu ôn luyện. Hãy thử lại khi kết nối GitHub Pages ổn định.');
+  }
+
+  function getPublicPracticePaper(set, number) {
+    const paper = set.papers?.find(item => item.number === number);
+    if (!paper || !Array.isArray(paper.questions) || paper.questions.length !== paper.totalQuestions) {
+      throw new Error('Đề cố định chưa có dữ liệu hợp lệ. Quản trị viên cần xuất lại tệp ôn luyện.');
+    }
+    return paper;
+  }
+
+  function displayAvailableExamSets(sets) {
+    allSets = sets;
+    const moto = [], oto = [];
+    for (const set of sets) {
+      const category = String(set.examType || set.category || '').toLowerCase();
+      (['oto', 'ô tô', 'car'].includes(category) ? oto : moto).push(set);
+    }
+    document.getElementById('loadingBox').style.display = 'none';
+    document.getElementById('catTabs').style.display = 'flex';
+    document.getElementById('setSearchWrap').style.display = 'block';
+    document.getElementById('motoCount').textContent = moto.length + ' đề';
+    document.getElementById('otoCount').textContent = oto.length + ' đề';
+    document.getElementById('motoGrid').innerHTML = moto.map(set => renderCard(set, 'moto')).join('');
+    document.getElementById('otoGrid').innerHTML = oto.map(set => renderCard(set, 'oto')).join('');
+    document.getElementById('motoEmpty').style.display = moto.length ? 'none' : 'block';
+    document.getElementById('otoEmpty').style.display = oto.length ? 'none' : 'block';
+    if (PUBLIC_PRACTICE_MODE && !moto.length && oto.length) switchCat('oto');
+  }
+
+  async function loadPublicPracticeSets() {
+    try {
+      const { data, fromCache } = await loadPublicPractice();
+      displayAvailableExamSets(data.sets);
+      const date = new Intl.DateTimeFormat('vi-VN', {
+        dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh'
+      }).format(new Date(data.publishedAt));
+      document.querySelector('#guestBanner .guest-seq-card').textContent =
+        (fromCache ? 'Bản ôn luyện đã tải · ' : 'Dữ liệu ôn luyện · ') + date;
+    } catch (error) {
+      document.getElementById('loadingBox').textContent = error.message || 'Chưa tải được dữ liệu ôn luyện.';
+    }
+  }
+
+  function returnAfterPractice() {
+    if (PUBLIC_PRACTICE_MODE) location.reload();
+    else location.href = 'exam.html';
+  }
+
   async function loadSets() {
+    if (PUBLIC_PRACTICE_MODE) return loadPublicPracticeSets();
     const lb = document.getElementById("loadingBox");
     if (!db) { if(lb) lb.innerHTML = "<p>❌ Không thể kết nối cơ sở dữ liệu.</p>"; return; }
     try { await ensureAuth(); } catch(authErr) {
@@ -2173,28 +2280,11 @@ const ExamPapers = (() => {
     }
     try {
       const snap = await db.collection("questionSets").where("status","==","active").get();
-      const moto=[], oto=[];
-      allSets = [];
-      snap.forEach(doc => {
-        const s = { ...doc.data(), id: doc.id };
-        if (IS_GUEST && !s.isGuestDemo) return;
-        if (IS_STUDENT && s.isGuestDemo) return;
-        const cat = (s.examType||s.category||"").toLowerCase();
-        const isOto = cat==="oto"||cat==="ô tô"||cat==="car";
-        (isOto?oto:moto).push(s); allSets.push(s);
+      const sets = snap.docs.map(doc => ({ ...doc.data(), id: doc.id })).filter(set => {
+        if (IS_GUEST) return Boolean(set.isGuestDemo);
+        return !IS_STUDENT || !set.isGuestDemo;
       });
-      if(lb) lb.style.display="none";
-      const tabs = document.getElementById("catTabs"); if(tabs) tabs.style.display="flex";
-      const sw = document.getElementById("setSearchWrap"); if(sw) sw.style.display="block";
-      const safeText = (id,v) => { const el=document.getElementById(id); if(el) el.textContent=v; };
-      safeText("motoCount", moto.length+" đề");
-      safeText("otoCount",  oto.length+" đề");
-      const mGrid = document.getElementById("motoGrid");
-      const oGrid = document.getElementById("otoGrid");
-      if(mGrid) mGrid.innerHTML = moto.length ? moto.map(s=>renderCard(s,"moto")).join("") : "";
-      if(oGrid) oGrid.innerHTML = oto.length  ? oto.map(s=>renderCard(s,"oto")).join("")  : "";
-      const mEmp = document.getElementById("motoEmpty"); if(mEmp) mEmp.style.display=moto.length?"none":"block";
-      const oEmp = document.getElementById("otoEmpty");  if(oEmp) oEmp.style.display=oto.length?"none":"block";
+      displayAvailableExamSets(sets);
     } catch(e) {
       let msg = `Lỗi tải đề thi: ${e.message||e.code||'Không xác định'}`;
       if (e.code==="permission-denied") msg = "❌ Firestore từ chối đọc. Kiểm tra Security Rules và trạng thái status='active' của đề thi.";
@@ -2223,7 +2313,8 @@ const ExamPapers = (() => {
       if (!Number.isSafeInteger(number) || number < 1 || number > ExamPapers.count(set)) {
         throw new Error('Bộ đề chưa có đề cố định đã chọn.');
       }
-      const paper = await ExamPapers.readPaper(db.collection('questionSets').doc(set.id), number);
+      const paper = PUBLIC_PRACTICE_MODE ? getPublicPracticePaper(set, number)
+        : await ExamPapers.readPaper(db.collection('questionSets').doc(set.id), number);
       return {
         set: {
           ...set,
@@ -2238,7 +2329,7 @@ const ExamPapers = (() => {
       };
     }
     const durationSeconds = getExamDurationSeconds(set, defaultMinutes);
-    const bank = await ExamPapers.loadQuestionsForSet(db, set);
+    const bank = PUBLIC_PRACTICE_MODE ? set.questions : await ExamPapers.loadQuestionsForSet(db, set);
     const counts = getExamGroupCounts(set);
     const impliedTotal = counts.length ? counts.reduce((sum, count) => sum + count, 0) + getExamCriticalCount(set) : bank.length;
     const legacyTotal = set.lietSeparateCount == null && set.grading?.enabled !== true ? impliedTotal : 0;
@@ -2246,10 +2337,10 @@ const ExamPapers = (() => {
     const grading = validateExamGrading(set.grading, layout.total, durationSeconds);
     const loadedQuestions = ExamPapers.buildExamQuestions(set, layout, bank);
     const passCount = Number(set.passScore || set.minCorrect || Math.ceil(loadedQuestions.length * 0.8));
-    if (grading && (!Number.isInteger(passCount) || passCount < 1 || passCount > loadedQuestions.length)) {
+    if (!Number.isInteger(passCount) || passCount < 1 || passCount > loadedQuestions.length) {
       throw new Error('Số câu đúng tối thiểu của bộ đề chưa hợp lệ.');
     }
-    return { set, durationSeconds, grading, loadedQuestions };
+    return { set: { ...set, passScore: passCount }, durationSeconds, grading, loadedQuestions };
   }
 
   function startExamAttempt(prepared, endAt = Infinity) {
@@ -2268,7 +2359,7 @@ const ExamPapers = (() => {
     timerSec = Math.ceil(durationMs / 1000);
     const info = document.getElementById('examGradingRequirement');
     info.hidden = !examGrading;
-    info.textContent = examGrading ? `Điểm đạt theo quy tắc ${formatExamPoints(examGrading.passPoints)}` : '';
+    info.textContent = examGrading ? 'Điểm thang 10 tính theo số câu đúng và thời gian làm bài.' : '';
     startTimer();
   }
 
@@ -2283,17 +2374,20 @@ const ExamPapers = (() => {
     const msg = document.getElementById("startMsg");
     if (msg) msg.textContent = "Đang tải câu hỏi từ thư viện…";
     try {
-      await ensureAuth();
-      const snap = await db.collection('questionSets').doc(setId).get({ source: 'server' });
-      if (!snap.exists) throw new Error('Bộ đề không còn tồn tại.');
-      const latestSet = { ...snap.data(), id: snap.id };
-      if (latestSet.status !== 'active' || Boolean(latestSet.isGuestDemo) !== IS_GUEST) {
-        throw new Error('Bộ đề hiện chưa mở cho lượt thi này.');
-      }
-      if ((latestSet.fixedPapersEnabled === true) !== expectedFixedMode) {
-        closeModal();
-        await loadSets();
-        throw new Error('Hình thức làm bài vừa thay đổi. Vui lòng mở lại bộ đề.');
+      let latestSet = selectedSet;
+      if (!PUBLIC_PRACTICE_MODE) {
+        await ensureAuth();
+        const snap = await db.collection('questionSets').doc(setId).get({ source: 'server' });
+        if (!snap.exists) throw new Error('Bộ đề không còn tồn tại.');
+        latestSet = { ...snap.data(), id: snap.id };
+        if (latestSet.status !== 'active' || Boolean(latestSet.isGuestDemo) !== IS_GUEST) {
+          throw new Error('Bộ đề hiện chưa mở cho lượt thi này.');
+        }
+        if ((latestSet.fixedPapersEnabled === true) !== expectedFixedMode) {
+          closeModal();
+          await loadSets();
+          throw new Error('Hình thức làm bài vừa thay đổi. Vui lòng mở lại bộ đề.');
+        }
       }
       const prepared = await prepareExamAttempt(latestSet, 19, requestedPaper);
       startExamAttempt(prepared);
@@ -2660,7 +2754,7 @@ const ExamPapers = (() => {
 
     let correct=0, wrong=0, skip=0, lietFailed=false;
     const set = selectedSet;
-    const passScore = Number(set.passScore || set.minCorrect || Math.ceil(questions.length * 0.8));
+    const passScore = set.passScore;
     const passRequireLiet = set.passRequireLiet !== false;
 
     questions.forEach((q, i) => {
@@ -2671,9 +2765,8 @@ const ExamPapers = (() => {
       else { wrong++; if(isLiet) lietFailed=true; }
     });
 
+    const passed = correct >= passScore && (!passRequireLiet || !lietFailed);
     const gradingResult = evaluateExamGrading(examGrading, correct, elapsedMs);
-    const passedByRules = !gradingResult || (gradingResult.matchedRule !== null && gradingResult.points >= gradingResult.passPoints);
-    const passed = correct >= passScore && (!passRequireLiet || !lietFailed) && passedByRules;
     const timeTaken = Math.ceil(elapsedMs / 1000);
 
     let saveOk = false;
@@ -2707,6 +2800,8 @@ const ExamPapers = (() => {
           totalQuestions: questions.length,
           score: correct,
           passed,
+          passScore,
+          passRequireLiet,
           lietFailed,
           timeTaken,
           ...(gradingResult ? { gradingResult } : {}),
@@ -2743,7 +2838,7 @@ const ExamPapers = (() => {
 
     _testPresence?.setActivity(saveOk ? 'submitted' : 'saveError', _waitRoomId, () => details);
     if (saveOk) updateStudentExamSummary({ set, correct, passed });
-    showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, gradingResult, saveOk, saveError, savedDocId });
+    showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, passRequireLiet, gradingResult, saveOk, saveError, savedDocId });
     return saveOk;
   }
 
@@ -2768,21 +2863,31 @@ const ExamPapers = (() => {
   }
 
   // ── Result page ─────────────────────────────────────────────────
-  function showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, gradingResult, saveOk, saveError, savedDocId }) {
+  function showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, passRequireLiet, gradingResult, saveOk, saveError, savedDocId }) {
     document.getElementById("pgExam").classList.remove("active");
     document.getElementById("pgResult").classList.add("active");
     const hv = document.getElementById("headerVi"); if(hv) hv.textContent = "KẾT QUẢ BÀI THI";
     const he = document.getElementById("headerEn"); if(he) he.textContent = "";
     const hBtn = document.getElementById("headerBtns");
-    if(hBtn) hBtn.innerHTML=`<button class="btn-header" style="background:var(--green);color:white;" onclick="location.href='exam.html'">🏠 Trang chủ</button>`;
+    if (hBtn) {
+      const button = document.createElement('button');
+      button.className = 'btn-header';
+      button.style.cssText = 'background:var(--green);color:white;';
+      button.textContent = PUBLIC_PRACTICE_MODE ? 'Chọn bộ ôn luyện' : '🏠 Trang chủ';
+      button.addEventListener('click', returnAfterPractice);
+      hBtn.replaceChildren(button);
+    }
+    if (PUBLIC_PRACTICE_MODE) {
+      document.getElementById('resultReturnButton').textContent = 'Chọn bộ ôn luyện';
+    }
     const safe = (id,v) => { const el=document.getElementById(id); if(el) el.textContent=v; };
     safe("resVerdict",     passed?"🎉":"😔");
     safe("resVerdictText", passed?"ĐẠT":"KHÔNG ĐẠT");
     const rawCount = `${correct}/${questions.length}`;
     safe("resScore", gradingResult ? formatExamPoints(gradingResult.points) : rawCount);
-    safe("resScoreLabel", gradingResult
-      ? `${rawCount} câu đúng · Cần ${passScore} câu đúng và ${formatExamPoints(gradingResult.passPoints)} điểm để đạt`
-      : `câu đúng trên tổng ${questions.length} câu · Cần ${passScore} câu để đạt`);
+    const criticalRequirement = passRequireLiet && questions.some(isLietQuestion) ? ' và trả lời đúng các câu liệt' : '';
+    const verdictRequirement = `Đạt từ ${passScore} câu đúng${criticalRequirement}`;
+    safe("resScoreLabel", gradingResult ? `${rawCount} câu đúng · ${verdictRequirement}` : verdictRequirement);
     document.getElementById('resGradingRule').hidden = !gradingResult;
     if (gradingResult) safe("resGradingRule", describeExamGrading(gradingResult));
     const vt = document.getElementById("resVerdictText");
@@ -2809,7 +2914,7 @@ const ExamPapers = (() => {
         </div>`;
       }
     } else if (saveEl) {
-      saveEl.innerHTML = '';
+      saveEl.textContent = PUBLIC_PRACTICE_MODE ? 'Kết quả ôn luyện hiển thị trên thiết bị này.' : '';
     }
 
     const bd = document.getElementById("resBreakdown");
@@ -3016,7 +3121,7 @@ const ExamPapers = (() => {
       if (roomId) await checkRoomWaiting(roomId);
       else await loadSets();
 
-      if (IS_GUEST && db) {
+      if (!PUBLIC_PRACTICE_MODE && IS_GUEST && db) {
         try {
           await ensureAuth();
           const maintDoc = await db.collection('systemConfig').doc('maintenance').get();
@@ -3056,6 +3161,7 @@ const ExamPapers = (() => {
 
   // ─── CẢNH BÁO ADMIN ────────────────────────────────────────────
   (function() {
+    if (PUBLIC_PRACTICE_MODE) return;
     function waitForDB(cb, n) {
       n = n || 0;
       if (typeof db !== 'undefined' && db) { cb(); }
