@@ -1115,6 +1115,11 @@ aside.collapsed .menu-icon { margin: 0; }
 }
 .menu button:hover .menu-icon  { background: rgba(255,255,255,0.18); border-color: rgba(255,255,255,0.25); }
 .menu button.active .menu-icon { background: rgba(79,195,247,0.22); border-color: rgba(79,195,247,0.45); }
+.question-report-menu-badge {
+  flex: 0 0 auto; margin-left: auto; padding: 1px 6px; border-radius: 10px;
+  background: var(--danger); color: white; font-size: 10px; font-weight: 700;
+}
+aside.collapsed .question-report-menu-badge { position: absolute; top: 4px; right: 0; }
 /* ===== MAIN CONTENT ===== */
 main { flex: 1; padding: 24px; overflow-y: auto; min-width: 0; }
 .page { display: none; animation: fadeIn 0.3s; }
@@ -1158,6 +1163,9 @@ main { flex: 1; padding: 24px; overflow-y: auto; min-width: 0; }
 #questionReportTable td { white-space: normal; overflow-wrap: anywhere; }
 #questionReportTable small { display: block; color: var(--text-secondary); margin-top: 3px; }
 #questionReportTable .question-report-note { min-width: 170px; max-width: 320px; }
+#questionReportTable .question-report-sender { min-width: 115px; }
+#questionReportTable .question-report-unread { color: var(--text-primary); font-weight: 700; }
+.question-report-row-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
 #adminQuestionReportDialog {
     width: min(720px, calc(100% - 24px)); max-height: calc(100% - 24px);
     margin: auto; padding: 20px; overflow: auto; border: 1px solid var(--border);
@@ -1170,6 +1178,10 @@ main { flex: 1; padding: 24px; overflow-y: auto; min-width: 0; }
 #adminQuestionReportAnswers { padding-left: 25px; margin: 6px 0; }
 #adminQuestionReportAnswers li { margin: 4px 0; overflow-wrap: anywhere; }
 #adminQuestionReportMeta { color: var(--text-secondary); font-size: 13px; }
+#adminQuestionReportSender { margin-top: 8px; white-space: pre-line; overflow-wrap: anywhere; }
+.question-report-reading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+#questionReportReadStatus { font-size: 13px; color: var(--text-secondary); }
+#questionReportMarkReadButton[hidden] { display: none; }
 #questionReportReviewForm { display: grid; gap: 8px; }
 #questionReportReviewForm textarea { resize: vertical; }
 #questionReportReviewMessage { color: var(--danger); font-size: 13px; }
@@ -2093,9 +2105,11 @@ const LIVE_MONITOR_CSS = `
                 <span class="menu-text">Tài liệu ôn tập</span>
             </button>
 
-            <button onclick="showPage('question_reports',this)">
+            <button type="button" id="questionReportsMenu" aria-label="Báo lỗi câu hỏi"
+                    onclick="showPage('question_reports',this)">
                 <span class="menu-icon" aria-hidden="true">⚑</span>
                 <span class="menu-text">Báo lỗi câu hỏi</span>
+                <span id="sidebarQuestionReportsBadge" class="question-report-menu-badge" aria-hidden="true" hidden></span>
             </button>
 
             <button onclick="showPage('results',this)">
@@ -4469,7 +4483,7 @@ D. Đáp án D
       <div class="card">
         <div class="question-report-filters">
           <input type="search" id="questionReportSearch" aria-label="Tìm báo lỗi câu hỏi"
-                 placeholder="Tìm câu hỏi, bộ đề, mã HV…" oninput="filterQuestionReports()">
+                 placeholder="Tìm câu hỏi, bộ đề, mã hoặc tên HV…" oninput="filterQuestionReports()">
           <select id="questionReportCategoryFilter" aria-label="Lọc loại lỗi" onchange="filterQuestionReports()">
             <option value="">Tất cả loại lỗi</option>
             <option value="question">Nội dung câu hỏi</option>
@@ -4490,7 +4504,7 @@ D. Đáp án D
           <table id="questionReportTable">
             <thead><tr>
               <th>Ngày gửi</th><th>Bộ đề và câu hỏi</th><th>Loại lỗi</th><th>Mô tả</th>
-              <th>Người gửi</th><th>Trạng thái</th><th>Chi tiết</th>
+              <th>Người gửi</th><th>Trạng thái</th><th>Thao tác</th>
             </tr></thead>
             <tbody id="questionReportRows"></tbody>
           </table>
@@ -4506,6 +4520,7 @@ D. Đáp án D
     <dialog id="adminQuestionReportDialog" aria-labelledby="adminQuestionReportTitle">
       <h3 id="adminQuestionReportTitle">Chi tiết báo lỗi</h3>
       <p id="adminQuestionReportMeta" class="question-report-text"></p>
+      <p id="adminQuestionReportSender"></p>
       <section>
         <h4>Câu hỏi tại thời điểm báo</h4>
         <p id="adminQuestionReportText" class="question-report-text"></p>
@@ -4521,6 +4536,10 @@ D. Đáp án D
         <p id="adminQuestionReportNote" class="question-report-text"></p>
       </section>
       <form id="questionReportReviewForm">
+        <div class="question-report-reading">
+          <span id="questionReportReadStatus" role="status"></span>
+          <button type="button" class="btn btn-secondary btn-sm" id="questionReportMarkReadButton">Đánh dấu đã đọc</button>
+        </div>
         <label for="questionReportReviewStatus">Trạng thái</label>
         <select id="questionReportReviewStatus">
           <option value="new">Mới</option>
@@ -4531,7 +4550,7 @@ D. Đáp án D
         <textarea id="questionReportReviewNote" rows="3" maxlength="1000"></textarea>
         <p id="questionReportReviewMessage" role="status"></p>
         <div class="question-report-form-actions">
-          <button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()">Đóng</button>
+          <button type="button" class="btn btn-secondary" onclick="closeQuestionReportReview()">Đóng</button>
           <button type="submit" class="btn btn-primary" id="questionReportReviewSaveButton">Lưu xử lý</button>
         </div>
       </form>
@@ -6567,7 +6586,10 @@ function closeModal(id) {
 
 function showPage(id, btn) {
 
-    if (id !== 'question_reports') stopQuestionReports();
+    if (id !== 'question_reports' && document.getElementById('question_reports').classList.contains('active')) {
+        questionReportsView.page = 1;
+        closeQuestionReportReview();
+    }
 
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
 
@@ -6599,7 +6621,10 @@ function showPage(id, btn) {
 
         case 'study_materials': openAdminStudyMaterials(); break;
 
-        case 'question_reports': startQuestionReports(); break;
+        case 'question_reports':
+            startQuestionReports();
+            renderQuestionReports();
+            break;
 
         case 'results': loadAllExamResults(); break;
 
@@ -7153,6 +7178,10 @@ function logout() {
 
         if (!ok) return;
 
+        questionReportsView.unsubscribe?.();
+        questionReportsView.unsubscribe = null;
+        closeQuestionReportReview();
+
         try {
 
             await auth.signOut();
@@ -7620,6 +7649,7 @@ function startRealtimeStudents() {
             updateStudentStats();
             loadCourseFilter();
             if (document.getElementById('students')?.classList.contains('active')) applyFilters(true);
+            if (document.getElementById('question_reports').classList.contains('active')) renderQuestionReports();
             updateOnlineUI();
             refreshExamResultViews();
             updateLastUpdateTime();
@@ -14245,43 +14275,70 @@ const questionReportDate = new Intl.DateTimeFormat('vi-VN', {
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
 });
 const questionReportsView = {
-    records: [], page: 1, unsubscribe: null, loading: true, error: '', editing: null
+    records: [], page: 1, unsubscribe: null, loading: true, error: '', editing: null, deleting: false
 };
 
+function isQuestionReportRead(report) {
+    return typeof report.readBy === 'string' && report.readBy.length > 0 &&
+        typeof report.readAt?.toMillis === 'function';
+}
+
+function canDeleteQuestionReport(report) {
+    return report.status === 'resolved' && isQuestionReportRead(report);
+}
+
+function updateQuestionReportsBadge() {
+    const unread = questionReportsView.records.filter(report => !isQuestionReportRead(report)).length;
+    const badge = document.getElementById('sidebarQuestionReportsBadge');
+    badge.textContent = unread ? String(unread) : '';
+    badge.hidden = unread === 0;
+    const menu = document.getElementById('questionReportsMenu');
+    const label = unread ? `Báo lỗi câu hỏi, ${unread} báo cáo chưa đọc` : 'Báo lỗi câu hỏi';
+    menu.setAttribute('aria-label', label);
+    menu.title = label;
+}
+
+function refreshQuestionReports() {
+    updateQuestionReportsBadge();
+    if (document.getElementById('question_reports').classList.contains('active')) renderQuestionReports();
+    const editing = questionReportsView.editing;
+    if (!editing) return;
+    const latest = questionReportsView.records.find(report => report.id === editing.report.id);
+    if (latest) renderQuestionReportReadState(latest, editing.saving);
+    else if (!questionReportsView.loading && !questionReportsView.error) closeQuestionReportReview();
+}
+
 function startQuestionReports() {
-    if (questionReportsView.unsubscribe) return;
+    if (questionReportsView.unsubscribe || !auth.currentUser) return;
     questionReportsView.loading = true;
     questionReportsView.error = '';
-    renderQuestionReports();
     questionReportsView.unsubscribe = db.collection('questionReports').orderBy('createdAt', 'desc')
         .onSnapshot({ includeMetadataChanges: true }, snapshot => {
-            if (snapshot.metadata?.fromCache) return;
+            if (snapshot.metadata?.fromCache || snapshot.metadata?.hasPendingWrites) return;
             questionReportsView.records = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
             questionReportsView.loading = false;
-            renderQuestionReports();
+            refreshQuestionReports();
         }, error => {
             questionReportsView.unsubscribe = null;
             questionReportsView.loading = false;
             questionReportsView.error = 'Không tải được báo lỗi câu hỏi. Bấm Tải lại để thử lại.';
-            renderQuestionReports();
+            refreshQuestionReports();
             console.warn('Tải báo lỗi câu hỏi:', error.code || error.message);
         });
 }
 
-function stopQuestionReports() {
-    questionReportsView.unsubscribe?.();
-    questionReportsView.unsubscribe = null;
-    questionReportsView.records = [];
-    questionReportsView.page = 1;
+function closeQuestionReportReview() {
     questionReportsView.editing = null;
-    document.getElementById('questionReportRows').replaceChildren();
     const dialog = document.getElementById('adminQuestionReportDialog');
     if (dialog.open) dialog.close();
 }
 
 function reloadQuestionReports() {
-    stopQuestionReports();
+    questionReportsView.unsubscribe?.();
+    questionReportsView.unsubscribe = null;
+    questionReportsView.page = 1;
     startQuestionReports();
+    renderQuestionReports();
 }
 
 function filterQuestionReports() {
@@ -14299,8 +14356,11 @@ function formatQuestionReportTime(timestamp) {
     return Number.isFinite(time) ? questionReportDate.format(time) : '—';
 }
 
-function questionReportSender(report) {
-    return report.studentCode ? `HV ${report.studentCode}` : 'Khách ôn luyện';
+function questionReportSender(report, directory) {
+    const code = safeText(report.studentCode).trim();
+    if (!code) return { code: '', name: 'Khách ôn luyện' };
+    const name = safeText(directory.get(code)?.name).trim() || safeText(report.studentName).trim();
+    return { code, name: name || 'Chưa có tên' };
 }
 
 function renderQuestionReports() {
@@ -14317,10 +14377,12 @@ function renderQuestionReports() {
     const search = roomSearchText(document.getElementById('questionReportSearch').value);
     const category = document.getElementById('questionReportCategoryFilter').value;
     const status = document.getElementById('questionReportStatusFilter').value;
-    const matching = records.filter(report => (!category || report.category === category) &&
+    const directory = studentIndex();
+    const matching = records.map(report => ({ report, sender: questionReportSender(report, directory) }))
+        .filter(({ report, sender }) => (!category || report.category === category) &&
         (!status || report.status === status) &&
         (!search || [report.setName, report.setCode, report.questionText, report.questionId, report.comment,
-            report.reviewNote, questionReportSender(report)].some(value => roomSearchText(value).includes(search))));
+            report.reviewNote, `${sender.code} ${sender.name}`].some(value => roomSearchText(value).includes(search))));
     const counts = { new: 0, reviewing: 0, resolved: 0 };
     for (const report of records) {
         if (Object.hasOwn(counts, report.status)) counts[report.status]++;
@@ -14338,28 +14400,48 @@ function renderQuestionReports() {
         const text = safeText(value);
         return escapeHtml(text.length > size ? text.slice(0, size) + '…' : text);
     };
-    body.innerHTML = visible.map(report => `<tr>
+    body.innerHTML = visible.map(({ report, sender }) => `<tr>
         <td>${escapeHtml(formatQuestionReportTime(report.createdAt))}</td>
         <td><b>${escapeHtml(report.setName || report.setCode || '—')}</b>
             <small>Câu ${escapeHtml(report.questionNumber)} · ${preview(report.questionText, 100)}</small></td>
         <td>${escapeHtml(questionReportCategories[report.category] || '—')}</td>
         <td class="question-report-note">${preview(report.comment, 120)}</td>
-        <td>${escapeHtml(questionReportSender(report))}</td>
-        <td>${escapeHtml(questionReportStatuses[report.status] || '—')}</td>
-        <td><button type="button" class="btn btn-info btn-sm">Xem</button></td>
+        <td class="question-report-sender">${sender.code
+            ? `<b>${escapeHtml(sender.code)}</b><small>${escapeHtml(sender.name)}</small>` : escapeHtml(sender.name)}</td>
+        <td>${escapeHtml(questionReportStatuses[report.status] || '—')}
+            ${isQuestionReportRead(report) ? '<small>Đã đọc</small>' : '<small class="question-report-unread">Chưa đọc</small>'}</td>
+        <td><div class="question-report-row-actions">
+            <button type="button" class="btn btn-info btn-sm" data-report-view>Xem</button>
+            ${canDeleteQuestionReport(report) ? `<button type="button" class="btn btn-danger btn-sm"
+                data-report-delete ${questionReportsView.deleting ? 'disabled' : ''}>Xóa</button>` : ''}
+        </div></td>
     </tr>`).join('') || '<tr><td colspan="7">Không có báo cáo phù hợp.</td></tr>';
-    body.querySelectorAll('button').forEach((button, index) =>
-        button.addEventListener('click', () => openQuestionReportReview(visible[index])));
+    Array.from(body.rows).forEach((row, index) => {
+        const entry = visible[index];
+        if (!entry) return;
+        row.querySelector('[data-report-view]').addEventListener('click', () => openQuestionReportReview(entry.report));
+        row.querySelector('[data-report-delete]')?.addEventListener('click', () => deleteQuestionReport(entry.report));
+    });
     navigation.hidden = maxPage === 1;
     safeSet('questionReportsPageLabel', `Trang ${page}/${maxPage}`);
     document.getElementById('questionReportsPrev').disabled = page === 1;
     document.getElementById('questionReportsNext').disabled = page === maxPage;
 }
 
+function renderQuestionReportReadState(report, saving) {
+    const read = isQuestionReportRead(report);
+    const mark = document.getElementById('questionReportMarkReadButton');
+    mark.hidden = read;
+    mark.disabled = saving;
+    document.getElementById('questionReportReviewSaveButton').disabled = saving;
+    safeSet('questionReportReadStatus', read ? `Đã đọc · ${formatQuestionReportTime(report.readAt)}` : 'Chưa đọc');
+}
+
 function openQuestionReportReview(report) {
     const dialog = document.getElementById('adminQuestionReportDialog');
     if (dialog.open) return;
-    questionReportsView.editing = { report };
+    questionReportsView.editing = { report, saving: false };
+    const sender = questionReportSender(report, studentIndex());
     const reference = [
         report.setCode && `Mã bộ đề ${report.setCode}`,
         report.bankOrder && `Câu số ${report.bankOrder} trong ngân hàng`,
@@ -14367,9 +14449,10 @@ function openQuestionReportReview(report) {
     ].filter(Boolean).join(' · ');
     safeSet('adminQuestionReportMeta', [
         [report.setName, `Câu ${report.questionNumber} trong bài`, questionReportCategories[report.category]].filter(Boolean).join(' · '),
-        reference, `${questionReportSender(report)} · ${formatQuestionReportTime(report.createdAt)}`,
+        reference, formatQuestionReportTime(report.createdAt),
         report.reviewedAt && `Cập nhật xử lý ${formatQuestionReportTime(report.reviewedAt)}`
     ].filter(Boolean).join('\n'));
+    safeSet('adminQuestionReportSender', [sender.code, sender.name].filter(Boolean).join('\n'));
     safeSet('adminQuestionReportText', report.questionText || '—');
     safeSet('adminQuestionReportNote', report.comment || '—');
     const answers = Array.isArray(report.answers) ? report.answers : [];
@@ -14402,22 +14485,48 @@ function openQuestionReportReview(report) {
 
     document.getElementById('questionReportReviewStatus').value = report.status || 'new';
     document.getElementById('questionReportReviewNote').value = report.reviewNote || '';
-    document.getElementById('questionReportReviewSaveButton').disabled = false;
+    renderQuestionReportReadState(report, false);
     safeSet('questionReportReviewMessage', '');
     dialog.showModal();
+}
+
+async function markQuestionReportRead() {
+    const editing = questionReportsView.editing;
+    const user = auth.currentUser;
+    if (!editing || editing.saving || !user) return;
+    const { report } = editing;
+    const ref = db.collection('questionReports').doc(report.id);
+    editing.saving = true;
+    renderQuestionReportReadState(report, true);
+    safeSet('questionReportReviewMessage', '');
+
+    try {
+        await db.runTransaction(async transaction => {
+            const snapshot = await transaction.get(ref);
+            if (!snapshot.exists) throw new Error('Báo cáo không còn tồn tại.');
+            if (isQuestionReportRead(snapshot.data())) return;
+            transaction.update(ref, { readBy: user.uid, readAt: firebase.firestore.FieldValue.serverTimestamp() });
+        });
+    } catch (error) {
+        if (questionReportsView.editing === editing) safeSet('questionReportReviewMessage',
+            error.code ? 'Chưa đánh dấu được báo cáo đã đọc. Vui lòng thử lại.' : error.message);
+    } finally {
+        editing.saving = false;
+        if (questionReportsView.editing === editing) refreshQuestionReports();
+    }
 }
 
 async function saveQuestionReportReview(event) {
     event.preventDefault();
     const editing = questionReportsView.editing;
-    const button = document.getElementById('questionReportReviewSaveButton');
     const user = auth.currentUser;
-    if (!editing || button.disabled || !user) return;
+    if (!editing || editing.saving || !user) return;
     const { report } = editing;
     const status = document.getElementById('questionReportReviewStatus').value;
     const reviewNote = document.getElementById('questionReportReviewNote').value.trim();
     const ref = db.collection('questionReports').doc(report.id);
-    button.disabled = true;
+    editing.saving = true;
+    refreshQuestionReports();
     safeSet('questionReportReviewMessage', '');
 
     try {
@@ -14434,8 +14543,7 @@ async function saveQuestionReportReview(event) {
                 reviewedAt: firebase.firestore.FieldValue.serverTimestamp()
             });
         });
-        const dialog = document.getElementById('adminQuestionReportDialog');
-        if (questionReportsView.editing === editing && dialog.open) dialog.close();
+        if (questionReportsView.editing === editing) closeQuestionReportReview();
         showToast('Đã lưu xử lý báo lỗi.', 'success');
     } catch (error) {
         if (questionReportsView.editing === editing) {
@@ -14443,10 +14551,40 @@ async function saveQuestionReportReview(event) {
                 error.code ? 'Chưa lưu được xử lý. Vui lòng kiểm tra kết nối và thử lại.' : error.message);
         }
     } finally {
-        if (questionReportsView.editing === editing) button.disabled = false;
+        editing.saving = false;
+        if (questionReportsView.editing === editing) refreshQuestionReports();
     }
 }
 
+async function deleteQuestionReport(report) {
+    if (!auth.currentUser || questionReportsView.deleting || !canDeleteQuestionReport(report)) return;
+    questionReportsView.deleting = true;
+    renderQuestionReports();
+    try {
+        if (!await showConfirm('Xóa báo lỗi', 'Xóa vĩnh viễn báo cáo này?', '🗑️')) return;
+        const ref = db.collection('questionReports').doc(report.id);
+        const deleted = await db.runTransaction(async transaction => {
+            const snapshot = await transaction.get(ref);
+            if (!snapshot.exists) return false;
+            if (!canDeleteQuestionReport(snapshot.data())) {
+                throw new Error('Chỉ xóa được báo cáo đã đọc và đã xử lý.');
+            }
+            transaction.delete(ref);
+            return true;
+        });
+        showToast(deleted ? 'Đã xóa báo lỗi.' : 'Báo cáo đã được xóa.', 'success');
+    } catch (error) {
+        showToast(error.code ? 'Chưa xóa được báo cáo. Vui lòng thử lại.' : error.message, 'error');
+    } finally {
+        questionReportsView.deleting = false;
+        refreshQuestionReports();
+    }
+}
+
+document.getElementById('adminQuestionReportDialog').addEventListener('close', event => {
+    if (!event.target.open) questionReportsView.editing = null;
+});
+document.getElementById('questionReportMarkReadButton').addEventListener('click', markQuestionReportRead);
 document.getElementById('questionReportReviewForm').addEventListener('submit', saveQuestionReportReview);
 
 function loadAllExamResults() {
@@ -14724,6 +14862,7 @@ async function initializeSystem() {
 
     try {
 
+        startQuestionReports();
         startRealtimeAllExams();
         await Promise.all([
             loadStudentsFromDB(),
