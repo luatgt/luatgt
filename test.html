@@ -958,6 +958,67 @@ const ExamPapers = (() => {
     }
 
     .q-progress { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+    .question-report-trigger {
+      padding: 7px 10px;
+      min-height: 36px;
+      margin-top: 8px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: white;
+      color: var(--blue);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .question-report-trigger:hover { border-color: var(--blue); }
+    #questionReportDialog {
+      width: min(500px, calc(100% - 28px));
+      max-height: calc(100% - 28px);
+      margin: auto;
+      padding: 20px;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      color: var(--text);
+      background: white;
+    }
+    #questionReportDialog::backdrop { background: rgba(15, 23, 42, .55); }
+    #questionReportDialog h3 { color: var(--blue); margin-bottom: 8px; }
+    #questionReportContext { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+    #questionReportPreview {
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      max-height: 130px;
+      overflow: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 14px;
+    }
+    #questionReportForm { display: grid; gap: 7px; }
+    #questionReportForm label { font-size: 13px; font-weight: 700; }
+    #questionReportForm select, #questionReportForm textarea {
+      width: 100%;
+      min-width: 0;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font: inherit;
+      font-size: 14px;
+    }
+    #questionReportForm textarea { resize: vertical; min-height: 92px; }
+    #questionReportStatus { font-size: 13px; line-height: 1.45; }
+    #questionReportStatus[data-error="true"] { color: var(--red); }
+    .question-report-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+    .question-report-actions button {
+      min-height: 40px; padding: 8px 14px; border: 0; border-radius: 8px;
+      font: inherit; font-size: 14px; font-weight: 700; cursor: pointer;
+    }
+    .question-report-actions .mbtn-back { background: #eef2f7; color: var(--blue); }
+    .question-report-actions .mbtn-start { background: var(--blue); color: white; }
+    .question-report-actions button:disabled { opacity: .6; cursor: default; }
     .q-number { font-size: 22px; font-weight: 800; color: var(--blue); }
     .q-text {
       font-size: 15px;
@@ -1744,6 +1805,33 @@ const ExamPapers = (() => {
     </div>
   </dialog>
 
+  <!-- BÁO LỖI CÂU HỎI -->
+  <dialog id="questionReportDialog" aria-labelledby="questionReportTitle" aria-describedby="questionReportContext">
+    <h3 id="questionReportTitle">Báo lỗi câu hỏi</h3>
+    <p id="questionReportContext"></p>
+    <p id="questionReportPreview"></p>
+    <form id="questionReportForm">
+      <label for="questionReportType">Loại lỗi</label>
+      <select id="questionReportType" required autofocus>
+        <option value="">Chọn loại lỗi</option>
+        <option value="question">Nội dung câu hỏi</option>
+        <option value="answer">Phương án hoặc đáp án đúng</option>
+        <option value="both">Cả câu hỏi và đáp án</option>
+        <option value="image">Hình ảnh</option>
+        <option value="other">Lỗi khác</option>
+      </select>
+      <label for="questionReportComment">Mô tả lỗi</label>
+      <textarea id="questionReportComment" maxlength="1000" rows="3" required
+                placeholder="Ghi rõ chỗ sai và đề xuất sửa nếu có"></textarea>
+      <p id="questionReportStatus" role="status" aria-live="polite"></p>
+      <div class="question-report-actions">
+        <button type="button" class="mbtn-back" id="questionReportClose"
+                onclick="this.closest('dialog').close()">Đóng</button>
+        <button type="submit" class="mbtn-start" id="questionReportSend">Gửi báo lỗi</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- CUSTOM CONFIRM SUBMIT MODAL -->
   <div class="custom-confirm-overlay" id="customConfirmSubmit">
     <div class="custom-confirm-box">
@@ -2229,6 +2317,100 @@ const ExamPapers = (() => {
     }
   }
 
+  const questionReportDialog = document.getElementById('questionReportDialog');
+  const questionReportForm = document.getElementById('questionReportForm');
+  let questionReportDraft = null;
+
+  function questionReportButton(index) {
+    return _waitRoomId ? '' : `<button type="button" class="question-report-trigger"
+          onclick="openQuestionReport(${index})">Báo lỗi câu hỏi</button>`;
+  }
+
+  function setQuestionReportStatus(message, isError = false) {
+    const status = document.getElementById('questionReportStatus');
+    status.textContent = message;
+    status.dataset.error = String(isError);
+  }
+
+  function openQuestionReport(index) {
+    const question = questions[index];
+    if (_waitRoomId || !selectedSet?.id || !question || questionReportDialog.open) return;
+    if (questionReportDraft?.sending || (questionReportDraft?.index === index && !questionReportDraft.sent)) {
+      questionReportDialog.showModal();
+      return;
+    }
+
+    const originalImage = String(question.imageUrl || '').trim();
+    const order = Number(question.order);
+    const snapshot = {
+      setId: String(selectedSet.id),
+      setCode: String(selectedSet.code || ''),
+      setName: String(selectedSet.name || selectedSet.title || 'Bộ đề'),
+      questionId: String(question.docId || question.sourceQuestionId || ''),
+      questionNumber: index + 1,
+      bankOrder: Number.isSafeInteger(order) && order > 0 ? order : 0,
+      questionText: String(question.content || question.question || ''),
+      answers: question.answers.map(answer => String(answer ?? '')),
+      correctAnswer: question.correctAnswer,
+      imageUrl: originalImage.length <= 2048 && !/^data:/i.test(originalImage) ? originalImage : '',
+      hasImage: Boolean(originalImage)
+    };
+    questionReportDraft = { index, snapshot, ref: null, sending: false, sent: false };
+    questionReportForm.reset();
+    document.getElementById('questionReportType').disabled = false;
+    document.getElementById('questionReportComment').disabled = false;
+    document.getElementById('questionReportSend').disabled = false;
+    document.getElementById('questionReportContext').textContent = `${snapshot.setName} · Câu ${snapshot.questionNumber}`;
+    document.getElementById('questionReportPreview').textContent = snapshot.questionText;
+    setQuestionReportStatus('');
+    questionReportDialog.showModal();
+  }
+
+  questionReportForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const draft = questionReportDraft;
+    if (_waitRoomId || !draft || draft.sending || draft.sent) return;
+
+    const type = document.getElementById('questionReportType');
+    const comment = document.getElementById('questionReportComment');
+    const button = document.getElementById('questionReportSend');
+    const details = comment.value.trim();
+    if (!type.value || !details) {
+      setQuestionReportStatus('Hãy chọn loại lỗi và ghi rõ chỗ sai.', true);
+      return;
+    }
+    if (navigator.onLine === false) {
+      setQuestionReportStatus('Đang mất kết nối. Nội dung vẫn ở đây để bạn gửi lại.', true);
+      return;
+    }
+
+    draft.sending = true;
+    type.disabled = comment.disabled = button.disabled = true;
+    setQuestionReportStatus('Đang gửi báo lỗi…');
+    try {
+      const user = await ensureAuth();
+      draft.ref ||= db.collection('questionReports').doc();
+      const report = {
+        ...draft.snapshot, category: type.value, comment: details,
+        reporterUid: user.uid, studentCode: IS_STUDENT ? studentCode : '',
+        status: 'new', createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      };
+      await db.runTransaction(async transaction => {
+        const previous = await transaction.get(draft.ref);
+        if (!previous.exists) transaction.set(draft.ref, report);
+      });
+      draft.sent = true;
+      setQuestionReportStatus('Đã gửi báo lỗi cho quản trị viên.');
+      if (questionReportDialog.open) document.getElementById('questionReportClose').focus();
+    } catch (error) {
+      console.warn('Gửi báo lỗi câu hỏi:', error.code || error.message);
+      setQuestionReportStatus('Chưa gửi được báo lỗi. Nội dung vẫn ở đây để bạn gửi lại.', true);
+    } finally {
+      draft.sending = false;
+      type.disabled = comment.disabled = button.disabled = draft.sent;
+    }
+  });
+
   // ── Render câu hỏi ──────────────────────────────────────────────
   function renderQuestion(idx) {
     currentIdx = idx;
@@ -2258,7 +2440,7 @@ const ExamPapers = (() => {
         <span>${esc(ans)}</span>
       </button>`;
     });
-    html += `</div>`;
+    html += `</div>${questionReportButton(idx)}`;
     html += `<div class="exam-nav">
       <button class="nav-btn nav-prev" onclick="goTo(${idx-1})" ${idx===0?"disabled":""}>← Trước</button>
       <div style="font-size:13px;color:var(--muted);">Đã trả lời: ${userAnswers.filter(a=>a!==null).length}/${questions.length}</div>
@@ -2623,6 +2805,7 @@ const ExamPapers = (() => {
               </div>`;
             }).join("")}
           </div>
+          ${questionReportButton(i)}
         </div>`;
         return `<div class="result-q-item ${cls}${statusCls}">
           <div class="rq-header">
