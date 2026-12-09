@@ -140,7 +140,9 @@ const ROOM_ENTRY_MESSAGES = {
   <script>
 // presence.js
 const PRESENCE_HEARTBEAT_MS = 20000;
+const PRACTICE_HEARTBEAT_MS = 120000;
 const PRESENCE_STALE_MS = 90000;
+const PRACTICE_STALE_MS = 300000;
 const PRESENCE_ACTIVITY_LABELS = {
   home: 'Trang chủ cá nhân', rooms: 'Sảnh phòng thi', details: 'Đang xem thông tin phòng',
   history: 'Xem lịch sử thi', select: 'Trang chọn đề', waiting: 'Phòng chờ',
@@ -166,7 +168,7 @@ function presenceIsOnline(data, now = Date.now()) {
     Number.isFinite(last) && Math.abs(now - last) < PRESENCE_STALE_MS;
 }
 
-function createStudentPresence(db, { code, getName, onSignal, initialActivity = 'home' }) {
+function createStudentPresence(db, { code, getName, getUnit, onSignal, initialActivity = 'home' }) {
   const ref = db.collection('presence').doc(code);
   const leaseKey = 'luatgtPresence_' + code;
   const owner = globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -191,11 +193,11 @@ function createStudentPresence(db, { code, getName, onSignal, initialActivity = 
     const priority = priorities[activity] || 1;
     const now = Date.now();
     if (lease && lease.owner !== owner && (lease.priority > priority || (lease.priority === priority && (!lease.hidden || document.hidden))) &&
-        now - lease.at < PRESENCE_STALE_MS) {
+        now - lease.at < (lease.room ? PRESENCE_STALE_MS : PRACTICE_STALE_MS)) {
       leaseOwned = false;
       return false;
     }
-    try { localStorage.setItem(leaseKey, JSON.stringify({ owner, priority, at: now, hidden: document.hidden })); }
+    try { localStorage.setItem(leaseKey, JSON.stringify({ owner, priority, at: now, hidden: document.hidden, room: Boolean(roomId) })); }
     catch (_) {}
     leaseOwned = true;
     return true;
@@ -214,10 +216,16 @@ function createStudentPresence(db, { code, getName, onSignal, initialActivity = 
   }
 
   function payload(status) {
+    const online = status !== 'offline';
+    const now = firebase.firestore.FieldValue.serverTimestamp();
     return {
-      studentCode: code, studentName: getName() || '', userType: 'student',
+      studentCode: code, studentName: getName() || '', studentUnit: getUnit?.() || '', userType: 'student',
       activity: status, currentSection: PRESENCE_ACTIVITY_LABELS[status],
-      isOnline: status !== 'offline', lastActive: firebase.firestore.FieldValue.serverTimestamp(),
+      isOnline: online, lastActive: now,
+      practiceOnlineAt: online && !roomId ? now : null,
+      practiceExamAt: status === 'exam' && !roomId ? now : null,
+      roomOnlineAt: online && roomId ? now : null,
+      roomExamAt: status === 'exam' && roomId ? now : null,
       tabHidden: status !== 'offline' && document.hidden,
       examRoomId: status === 'offline' ? null : roomId,
       currentRoomId: status === 'offline' ? null : roomId,
@@ -238,18 +246,24 @@ function createStudentPresence(db, { code, getName, onSignal, initialActivity = 
     releaseLease();
   }
 
+  function scheduleHeartbeat() {
+    clearInterval(interval);
+    if (!paused && !stopped) interval = setInterval(publish, roomId ? PRESENCE_HEARTBEAT_MS : PRACTICE_HEARTBEAT_MS);
+  }
+
   function resume() {
     if (stopped) return;
     paused = false;
-    clearInterval(interval);
-    interval = setInterval(publish, PRESENCE_HEARTBEAT_MS);
+    scheduleHeartbeat();
     publish();
   }
 
   function setActivity(status, targetRoom = null, details = () => ({})) {
+    const cadenceChanged = Boolean(roomId) !== Boolean(targetRoom);
     activity = status;
     roomId = targetRoom;
     getDetails = details;
+    if (cadenceChanged) scheduleHeartbeat();
     publish();
   }
 
@@ -1527,6 +1541,7 @@ const ExamPapers = (() => {
     .modal { padding-bottom: env(safe-area-inset-bottom); }
   </style>
 <script src="luatgt-access.js?v=20261208-login"></script>
+<script src="luatgt-firestore-read.js?v=20261208-quota"></script>
 </head>
 
 <body>
@@ -1627,6 +1642,10 @@ const ExamPapers = (() => {
       <input type="search" class="set-search" id="setSearchInput" placeholder="Tìm tên đề thi..." oninput="filterSets(this.value)" autocomplete="off">
     </div>
 
+    <div id="practiceBankControls" hidden style="margin:8px 0 12px;display:none;align-items:center;gap:10px;flex-wrap:wrap;">
+      <span id="practiceBankStatus" role="status" style="font-size:13px;"></span>
+      <button type="button" class="mbtn-cancel" id="loadPrivateSetsBtn" onclick="loadPrivatePracticeSets()">Tải danh sách bộ đề nội bộ</button>
+    </div>
     <div id="catTabs" class="cat-tabs" style="display:none;">
       <div class="cat-tab active" data-cat="moto" onclick="switchCat('moto')">
         <span class="cat-icon">🏍️</span>
@@ -2197,7 +2216,7 @@ const ExamPapers = (() => {
     }
     status.textContent = 'Đang tải thông tin đề…';
     try {
-      const header = PUBLIC_PRACTICE_MODE ? getPublicPracticePaper(selectedSet, number)
+      const header = selectedSet.practiceSource === 'pages' ? getPublicPracticePaper(selectedSet, number)
         : await ExamPapers.readHeader(db.collection('questionSets').doc(selectedSet.id), number);
       if (version !== fixedPaperChoiceRequest) return;
       renderExamDetails(header);
@@ -2277,50 +2296,72 @@ const ExamPapers = (() => {
     document.getElementById('otoGrid').innerHTML = oto.map(set => renderCard(set, 'oto')).join('');
     document.getElementById('motoEmpty').style.display = moto.length ? 'none' : 'block';
     document.getElementById('otoEmpty').style.display = oto.length ? 'none' : 'block';
-    if (PUBLIC_PRACTICE_MODE && !moto.length && oto.length) switchCat('oto');
+    if (!moto.length && oto.length) switchCat('oto');
   }
 
-  async function loadPublicPracticeSets() {
+  let publicPracticeSets = [];
+
+  async function loadSets() {
+    const controls = document.getElementById('practiceBankControls');
+    const status = document.getElementById('practiceBankStatus');
+    if (IS_STUDENT) {
+      controls.hidden = false;
+      controls.style.display = 'flex';
+      document.getElementById('loadPrivateSetsBtn').disabled = true;
+    }
     try {
       const { data, fromCache } = await loadPublicPractice();
-      displayAvailableExamSets(data.sets);
+      const demoSets = data.sets.filter(set => set.isGuestDemo === true);
+      const available = IS_STUDENT ? data.sets.filter(set => set.isGuestDemo !== true)
+        : GUEST_MODE === 'demo' && demoSets.length ? demoSets : data.sets;
+      publicPracticeSets = available.map(set => ({ ...set, practiceSource: 'pages' }));
       const date = new Intl.DateTimeFormat('vi-VN', {
         dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh'
       }).format(new Date(data.publishedAt));
-      document.getElementById('guestPracticeVersion').textContent =
-        (fromCache ? 'Bản đề đã tải · ' : 'Dữ liệu ôn luyện · ') + date;
+      const version = (fromCache ? 'Bản đề đã tải · ' : 'Ngân hàng ôn luyện · ') + date;
+      status.textContent = version;
+      document.getElementById('guestPracticeVersion').textContent = version;
+      if (!publicPracticeSets.length) {
+        document.getElementById('loadingBox').textContent = 'Chưa có bộ đề ôn luyện đã công bố cho tài khoản này.';
+        return;
+      }
+      displayAvailableExamSets(publicPracticeSets);
     } catch (error) {
-      document.getElementById('loadingBox').textContent = error.message || 'Chưa tải được dữ liệu ôn luyện.';
+      document.getElementById('loadingBox').textContent = error.message || 'Chưa tải được ngân hàng ôn luyện.';
+    } finally {
+      if (IS_STUDENT) document.getElementById('loadPrivateSetsBtn').disabled = false;
+    }
+  }
+
+  async function loadPrivatePracticeSets() {
+    if (!IS_STUDENT || accessEnded) return;
+    const button = document.getElementById('loadPrivateSetsBtn');
+    if (button.disabled) return;
+    const status = document.getElementById('practiceBankStatus');
+    button.disabled = true;
+    status.textContent = 'Đang tải danh sách bộ đề nội bộ…';
+    try {
+      await requireTestAccess();
+      await ensureAuth();
+      const published = new Set(publicPracticeSets.map(set => set.id));
+      const snapshot = await db.collection('questionSets').where('status', '==', 'active').get({ source: 'server' });
+      const privateSets = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }))
+        .filter(set => !set.isGuestDemo && !published.has(set.id));
+      if (accessEnded) return;
+      displayAvailableExamSets([...publicPracticeSets, ...privateSets]);
+      status.textContent = privateSets.length
+        ? 'Đã mở danh sách ' + privateSets.length + ' bộ nội bộ dùng Firestore.'
+        : 'Các bộ được phép mở đã có trong ngân hàng ôn luyện.';
+    } catch (error) {
+      status.textContent = 'Chưa tải được danh sách bộ nội bộ. ' + LuatgtAccess.message(error);
+    } finally {
+      button.disabled = false;
     }
   }
 
   function returnAfterPractice() {
     if (IS_GUEST) location.reload();
     else location.href = 'exam.html';
-  }
-
-  async function loadSets() {
-    if (PUBLIC_PRACTICE_MODE) return loadPublicPracticeSets();
-    const lb = document.getElementById("loadingBox");
-    if (!db) { if(lb) lb.innerHTML = "<p>❌ Không thể kết nối cơ sở dữ liệu.</p>"; return; }
-    try { await ensureAuth(); } catch(authErr) {
-      if (authErr.code==="auth/operation-not-allowed") {
-        if(lb) lb.innerHTML = "<p>⚠️ Anonymous Authentication chưa bật. Vào Firebase Console → Authentication → Sign-in methods → Anonymous → Enable</p>";
-      } else if(lb) lb.innerHTML = `<p>❌ Lỗi xác thực: ${esc(authErr.message||authErr.code)}</p>`;
-      return;
-    }
-    try {
-      const snap = await db.collection("questionSets").where("status","==","active").get();
-      const sets = snap.docs.map(doc => ({ ...doc.data(), id: doc.id })).filter(set => {
-        if (IS_GUEST) return Boolean(set.isGuestDemo);
-        return !IS_STUDENT || !set.isGuestDemo;
-      });
-      displayAvailableExamSets(sets);
-    } catch(e) {
-      let msg = `Lỗi tải đề thi: ${e.message||e.code||'Không xác định'}`;
-      if (e.code==="permission-denied") msg = "❌ Firestore từ chối đọc. Kiểm tra Security Rules và trạng thái status='active' của đề thi.";
-      if(lb) lb.innerHTML = `<p>${esc(msg)}</p>`;
-    }
   }
 
   // ================================================================
@@ -2338,13 +2379,13 @@ const ExamPapers = (() => {
   let examPreparing = false;
   const criticalNavigationDialog = document.getElementById('criticalNavigationDialog');
 
-  async function prepareExamAttempt(set, defaultMinutes, fixedPaperNumber = 0) {
+  async function prepareExamAttempt(set, defaultMinutes, fixedPaperNumber = 0, fromPages = false) {
     if (fixedPaperNumber || set.fixedPapersEnabled === true) {
       const number = fixedPaperNumber || 1;
       if (!Number.isSafeInteger(number) || number < 1 || number > ExamPapers.count(set)) {
         throw new Error('Bộ đề chưa có đề cố định đã chọn.');
       }
-      const paper = PUBLIC_PRACTICE_MODE ? getPublicPracticePaper(set, number)
+      const paper = fromPages ? getPublicPracticePaper(set, number)
         : await ExamPapers.readPaper(db.collection('questionSets').doc(set.id), number);
       return {
         set: {
@@ -2360,7 +2401,7 @@ const ExamPapers = (() => {
       };
     }
     const durationSeconds = getExamDurationSeconds(set, defaultMinutes);
-    const bank = PUBLIC_PRACTICE_MODE ? set.questions : await ExamPapers.loadQuestionsForSet(db, set);
+    const bank = fromPages ? set.questions : await ExamPapers.loadQuestionsForSet(db, set);
     const counts = getExamGroupCounts(set);
     const impliedTotal = counts.length ? counts.reduce((sum, count) => sum + count, 0) + getExamCriticalCount(set) : bank.length;
     const legacyTotal = set.lietSeparateCount == null && set.grading?.enabled !== true ? impliedTotal : 0;
@@ -2407,7 +2448,8 @@ const ExamPapers = (() => {
     try {
       await requireTestAccess();
       let latestSet = selectedSet;
-      if (!PUBLIC_PRACTICE_MODE) {
+      const fromPages = selectedSet.practiceSource === 'pages';
+      if (!fromPages) {
         await ensureAuth();
         const snap = await db.collection('questionSets').doc(setId).get({ source: 'server' });
         if (!snap.exists) throw new Error('Bộ đề không còn tồn tại.');
@@ -2421,7 +2463,7 @@ const ExamPapers = (() => {
           throw new Error('Hình thức làm bài vừa thay đổi. Vui lòng mở lại bộ đề.');
         }
       }
-      const prepared = await prepareExamAttempt(latestSet, 19, requestedPaper);
+      const prepared = await prepareExamAttempt(latestSet, 19, requestedPaper, fromPages);
       if (requestedPaper) prepared.set.completedFixedPaperNumber = requestedPaper;
       await requireTestAccess();
       startExamAttempt(prepared);
@@ -2635,7 +2677,7 @@ const ExamPapers = (() => {
     if (!canEditExam()) return;
     userAnswers[idx] = val;
     renderQuestion(idx);
-    if (IS_STUDENT) updatePresenceState();
+    
   }
 
   function goTo(idx, confirmed = false) {
@@ -2651,7 +2693,7 @@ const ExamPapers = (() => {
       return;
     }
     renderQuestion(idx);
-    if (IS_STUDENT) updatePresenceState();
+    
   }
 
   function confirmCriticalNavigation() {
@@ -2722,8 +2764,6 @@ const ExamPapers = (() => {
       const timeUp = document.getElementById('timeUpOverlay');
       if (timeUp) timeUp.style.display = 'flex';
       submitExam(true).finally(() => { if (timeUp) timeUp.style.display = 'none'; });
-    } else if (IS_STUDENT && timerSec !== previousSeconds && timerSec % 30 === 0) {
-      updatePresenceState();
     }
   }
 
@@ -2780,7 +2820,7 @@ const ExamPapers = (() => {
     const elapsedMs = getExamElapsedMs();
     const details = getExamPresenceDetails(elapsedMs);
     examSubmitted = true;
-    _testPresence?.setActivity('submitting', _waitRoomId, () => details);
+    if (_waitRoomId) _testPresence?.setActivity('submitting', _waitRoomId, () => details);
     UnsubManager.remove('activeRoom');
 
     if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
@@ -2809,14 +2849,14 @@ const ExamPapers = (() => {
     let savedDocId = null;
 
     if (IS_STUDENT && db) {
-      let attemptNumber = 1;
+      let attemptNumber = null;
       try {
-        const existSnap = await db.collection("examResults")
-          .where("studentCode","==",studentCode)
-          .where("setCode","==", set.code||set.id)
-          .get();
-        attemptNumber = existSnap.size + 1;
-      } catch(e) { console.warn("Không đếm được lần thi:", e.code); }
+        attemptNumber = 1 + await LuatgtFirestoreRead.count(auth, 'examResults', {
+          filters: [['studentCode', '==', studentCode], ['setCode', '==', set.code || set.id]]
+        });
+      } catch (error) {
+        console.warn('Không đếm được số lần thi:', error.code || error.message);
+      }
 
       try {
         const _examRoomId = _waitRoomId;
@@ -2872,33 +2912,11 @@ const ExamPapers = (() => {
     }
 
     _testPresence?.setActivity(saveOk ? 'submitted' : 'saveError', _waitRoomId, () => details);
-    if (saveOk) updateStudentExamSummary({ set, correct, passed });
     if (saveOk || IS_GUEST) rememberFixedPractice(set);
     showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, passRequireLiet, gradingResult, saveOk, saveError, savedDocId });
     return saveOk;
   }
 
-  function updateStudentExamSummary({ set, correct, passed }) {
-    const studentId = localStorage.getItem('studentId') || studentCode;
-    const ref = db.collection('students').doc(studentId);
-    db.runTransaction(async transaction => {
-      const snap = await transaction.get(ref);
-      if (!snap.exists) return;
-      const data = snap.data();
-      const previous = Number(data.exams ?? data.totalExams) || 0;
-      const avg = Number(data.avgScore) || 0;
-      transaction.update(ref, {
-        exams: previous + 1, totalExams: previous + 1,
-        bestScore: Math.max(Number(data.bestScore) || 0, correct),
-        avgScore: Math.round((avg * previous + correct) / (previous + 1)),
-        lastScore: correct, lastPassed: passed,
-        lastExamDate: firebase.firestore.FieldValue.serverTimestamp(),
-        lastSetCode: set.code || set.id, lastSetName: set.name || set.title || ''
-      });
-    }).catch(error => console.warn('Không thể cập nhật thống kê học viên:', error.code || error.message));
-  }
-
-  // ── Result page ─────────────────────────────────────────────────
   function showResult({ correct, wrong, skip, passed, lietFailed, timeTaken, passScore, passRequireLiet, gradingResult, saveOk, saveError, savedDocId }) {
     document.getElementById("pgExam").classList.remove("active");
     document.getElementById("pgResult").classList.add("active");
@@ -3012,7 +3030,7 @@ const ExamPapers = (() => {
   function startTestPresence() {
     if (!IS_STUDENT || !db || !studentCode || _testPresence) return;
     _testPresence = createStudentPresence(db, {
-      code: studentCode, getName: () => studentName, initialActivity: 'select',
+      code: studentCode, getName: () => studentName, getUnit: () => studentUnit, initialActivity: 'select',
       onSignal(signal, activity) {
         if (signal.type === 'warning' || signal.type === 'broadcast') {
           showAdminWarning(signal.message);
