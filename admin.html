@@ -195,7 +195,6 @@ const ROOM_ENTRY_MESSAGES = {
 // presence.js
 const PRESENCE_HEARTBEAT_MS = 20000;
 const PRESENCE_STALE_MS = 90000;
-const PRACTICE_STALE_MS = 300000;
 const PRESENCE_ACTIVITY_LABELS = {
   home: 'Trang chủ cá nhân', rooms: 'Sảnh phòng thi', details: 'Đang xem thông tin phòng',
   history: 'Xem lịch sử thi', select: 'Trang chọn đề', waiting: 'Phòng chờ',
@@ -218,7 +217,7 @@ function presenceActivity(data) {
 function presenceIsOnline(data, now = Date.now()) {
   const last = roomTimestampMillis(data.lastActive);
   return data.isOnline === true && presenceActivity(data) !== 'offline' &&
-    Number.isFinite(last) && now - last < ((data.currentRoomId || data.examRoomId) ? PRESENCE_STALE_MS : PRACTICE_STALE_MS);
+    Number.isFinite(last) && Math.abs(now - last) < PRESENCE_STALE_MS;
 }
 
 function createStudentPresence(db, { code, getName, onSignal, initialActivity = 'home' }) {
@@ -1955,7 +1954,6 @@ const LIVE_MONITOR_CSS = `
 </style>
 
 <script src="luatgt-access.js"></script>
-<script src="luatgt-firestore-read.js?v=20261209-sync"></script>
 </head>
 
     
@@ -2183,17 +2181,9 @@ const LIVE_MONITOR_CSS = `
 
                 <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);">
 
+                    <span style="display:inline-flex;align-items:center;gap:4px;"><span id="rtPulse" style="width:8px;height:8px;border-radius:50%;background:var(--success);animation:rtBlink 1.5s infinite;"></span> Realtime</span>
 
-                    <label for="adminPollMinutes">Tự cập nhật</label>
-                    <select id="adminPollMinutes" onchange="changeAdminPollInterval()" style="width:auto;">
-                        <option value="2">2 phút</option>
-                        <option value="5" selected>5 phút</option>
-                        <option value="10">10 phút</option>
-                        <option value="15">15 phút</option>
-                    </select>
-                    <button type="button" class="btn btn-primary btn-sm" id="refreshAdminNow" onclick="refreshAdminNow()">Cập nhật ngay</button>
-                    <span>Đã cập nhật lúc <b id="lastUpdateTime">—</b></span>
-                    <span role="status" id="adminPollStatus"></span>
+                    <span>Cập nhật: <b id="lastUpdateTime">—</b></span>
 
                 </div>
 
@@ -2217,9 +2207,9 @@ const LIVE_MONITOR_CSS = `
 
                     <div class="card-label">Học viên</div>
 
-                    <div class="card-value" id="totalStudents">—</div>
+                    <div class="card-value" id="totalStudents">0</div>
 
-                    <div class="card-subtitle">Hoạt động: <strong id="activeStudents" style="color:var(--success);">—</strong> · Khóa: <strong id="lockedStudentsD" style="color:var(--danger);">—</strong></div>
+                    <div class="card-subtitle">Hoạt động: <strong id="activeStudents" style="color:var(--success);">0</strong> · Khóa: <strong id="lockedStudentsD" style="color:var(--danger);">0</strong></div>
 
                 </div>
 
@@ -2231,15 +2221,15 @@ const LIVE_MONITOR_CSS = `
 
                         <div class="card-icon green" style="width:40px;height:40px;font-size:18px;margin-bottom:10px;">🟢</div>
 
-                        <span id="onlineLiveBadge" style="font-size:10px;background:rgba(25,135,84,0.15);color:var(--success);padding:2px 7px;border-radius:10px;font-weight:700;display:none;">Gần nhất</span>
+                        <span id="onlineLiveBadge" style="font-size:10px;background:rgba(25,135,84,0.15);color:var(--success);padding:2px 7px;border-radius:10px;font-weight:700;display:none;">● LIVE</span>
 
                     </div>
 
-                    <div class="card-label">Học viên online</div>
+                    <div class="card-label">Đang Online</div>
 
-                    <div class="card-value" id="onlineCount" style="color:var(--success);">—</div>
+                    <div class="card-value" id="onlineCount" style="color:var(--success);">0</div>
 
-                    <div class="card-subtitle">Học viên đang thi <strong id="examingCount" style="color:var(--warning);">—</strong></div>
+                    <div class="card-subtitle">HV: <strong id="examingCount" style="color:var(--warning);">0</strong> thi · Khách: <strong id="guestOnlineCount" style="color:var(--info,#0dcaf0);">0</strong></div>
 
                 </div>
 
@@ -2257,9 +2247,9 @@ const LIVE_MONITOR_CSS = `
 
                     <div class="card-label">Lượt thi</div>
 
-                    <div class="card-value" id="todayExams">—</div>
+                    <div class="card-value" id="todayExams">0</div>
 
-                    <div class="card-subtitle">Đạt: <strong id="todayPass" style="color:var(--success);">—</strong> · Không đạt: <strong id="todayFail" style="color:var(--danger);">—</strong></div>
+                    <div class="card-subtitle">Đạt: <strong id="todayPass" style="color:var(--success);">0</strong> · Không đạt: <strong id="todayFail" style="color:var(--danger);">0</strong></div>
 
                 </div>
 
@@ -2279,7 +2269,7 @@ const LIVE_MONITOR_CSS = `
 
                     <div class="card-value" id="totalExamsD">…</div>
 
-                    <div class="card-subtitle">Tỷ lệ lượt đạt <strong id="passRateD" style="color:var(--success);">—</strong></div>
+                    <div class="card-subtitle">HV có bài đạt: <strong id="passRateD" style="color:var(--success);">—</strong></div>
 
                 </div>
 
@@ -2295,7 +2285,7 @@ const LIVE_MONITOR_CSS = `
 
                     </div>
 
-                    <div class="card-label">Điểm trung bình hôm nay (/10)</div>
+                    <div class="card-label">Điểm trung bình hôm nay</div>
 
                     <div class="card-value" id="avgScoreD">—</div>
 
@@ -2329,15 +2319,15 @@ const LIVE_MONITOR_CSS = `
 
                     <h4 style="display:flex;align-items:center;gap:6px;margin-bottom:12px;">
 
-                        📝 Bài thi gần nhất hôm nay
+                        ⚡ Hoạt động trực tiếp
 
-                        <span style="width:7px;height:7px;border-radius:50%;background:var(--accent);margin-left:auto;"></span>
+                        <span style="width:7px;height:7px;border-radius:50%;background:var(--success);animation:rtBlink 1.5s infinite;margin-left:auto;"></span>
 
                     </h4>
 
                     <div id="liveFeed" style="flex:1;overflow-y:auto;max-height:260px;display:flex;flex-direction:column;gap:6px;font-size:12px;">
 
-                        <div style="text-align:center;color:var(--text-muted);padding:20px;">Bấm Tải chi tiết hôm nay để xem bài thi.</div>
+                        <div style="text-align:center;color:var(--text-muted);padding:20px;">Đang theo dõi...</div>
 
                     </div>
 
@@ -2353,8 +2343,7 @@ const LIVE_MONITOR_CSS = `
 
                     <h3 style="margin:0;">📋 Lịch sử thi hôm nay</h3>
 
-                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><span style="font-size:12px;color:var(--text-muted);" id="activityCount"></span>
-                    <button type="button" class="btn btn-outline btn-sm" id="loadDashboardToday" onclick="loadDashboardToday()">Tải chi tiết hôm nay</button></div>
+                    <span style="font-size:12px;color:var(--text-muted);" id="activityCount">0 bài</span>
 
                 </div>
 
@@ -2364,7 +2353,7 @@ const LIVE_MONITOR_CSS = `
 
                         <thead><tr><th style="width:200px">Thời gian</th><th style="width:200px">Học viên</th><th style="width:200px">Đề thi</th><th style="width:200px">Điểm</th><th style="width:auto">Kết quả</th></tr></thead>
 
-                        <tbody id="activityTableBody"><tr><td colspan="5" class="activity-empty">Bấm Tải chi tiết hôm nay để xem bài thi.</td></tr></tbody>
+                        <tbody id="activityTableBody"><tr><td colspan="5" class="activity-empty">Đang tải...</td></tr></tbody>
 
                     </table>
 
@@ -2386,11 +2375,11 @@ const LIVE_MONITOR_CSS = `
 
                 <div style="display:flex;align-items:center;gap:12px;">
 
-                    <h2 style="margin:0;">📡 Giám sát online</h2>
+                    <h2 style="margin:0;">📡 Giám sát trực tiếp</h2>
 
                     <span id="lmLiveDot" style="display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:var(--danger);background:var(--danger-light);padding:3px 10px;border-radius:20px;">
 
-                        <span style="width:8px;height:8px;border-radius:50%;background:var(--accent);"></span> Theo chu kỳ
+                        <span style="width:8px;height:8px;border-radius:50%;background:var(--danger);animation:blink 1s infinite;"></span> LIVE
 
                     </span>
 
@@ -4121,8 +4110,7 @@ D. Đáp án D
               <input type="text" id="resultSearchStudent" placeholder="🔍 Tìm mã HV, họ tên, đơn vị…"
                      aria-label="Tìm theo mã học viên, họ tên hoặc đơn vị"
 
-                     onkeydown="if(event.key === 'Enter') loadResultList()" style="width:min(245px, 100%);">
-              <button type="button" class="btn btn-outline btn-sm" onclick="loadResultList()">Tìm kết quả</button>
+                     oninput="debounceResultFilter()" style="width:min(245px, 100%);">
 
               <!-- ★ THÊM MỚI: Lọc theo học viên cụ thể -->
 
@@ -4144,7 +4132,7 @@ D. Đáp án D
 
                   display:flex;align-items:center;gap:5px;">
 
-                Theo dõi HV: TẮT
+                📡 Real-time: TẮT
 
               </button>
 
@@ -4156,7 +4144,7 @@ D. Đáp án D
 
                 border-radius:10px;font-size:13px;color:#065f46;">
 
-                <b>Theo dõi theo chu kỳ <span id="rtStudentName">—</span></b>
+                <b>📡 Đang lắng nghe real-time cho: <span id="rtStudentName">—</span></b>
 
                 <span style="float:right;cursor:pointer;opacity:.7;" onclick="stopRtStudentResults()">✕ Dừng</span>
 
@@ -4164,13 +4152,13 @@ D. Đáp án D
 
               </div>
 
-              <select id="resultFilterSet" onchange="loadResultList()">
+              <select id="resultFilterSet" onchange="applyResultFilters()">
 
                 <option value="">-- Tất cả đề thi --</option>
 
               </select>
 
-              <select id="resultFilterStatus" onchange="loadResultList()">
+              <select id="resultFilterStatus" onchange="applyResultFilters()">
 
                 <option value="">-- Kết quả --</option>
 
@@ -4393,10 +4381,6 @@ D. Đáp án D
         </div>
 
         <div id="resultsPagination" class="pagination" style="margin-top:12px;"></div>
-        <div style="margin:12px 0;">
-          <button type="button" id="loadMoreExamResults" class="btn btn-outline btn-sm" onclick="loadResultList({ loadMore: true })" hidden>Tải thêm 50 lượt</button>
-          <span id="resultScopeHint" role="status" style="margin-left:8px;color:var(--text-muted);font-size:12px;"></span>
-        </div>
 
       </div>
 
@@ -5012,16 +4996,6 @@ D. Đáp án D
     <!-- ========== STATS PAGE ========== -->
 
     <div id="stats" class="page">
-      <div class="box" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-        <label for="detailedStatsDays">Phạm vi thống kê</label>
-        <select id="detailedStatsDays" style="width:auto;">
-          <option value="7">7 ngày gần nhất</option>
-          <option value="30">30 ngày gần nhất</option>
-          <option value="0">Toàn bộ thời gian</option>
-        </select>
-        <button type="button" class="btn btn-primary btn-sm" id="loadDetailedStats" onclick="loadDetailedStats()">Tải thống kê</button>
-        <span id="detailedStatsStatus" role="status"></span>
-      </div>
 
       <div class="miniStats">
 
@@ -5919,7 +5893,7 @@ Object.defineProperty(window, 'allExamResults', { get: () => allResults });
 
 let filteredResults = [];
 
-
+let rtStudentUnsub = null;  // Danh bạ học viên
 let rtResultStudentCode = '';
 
 let rtStudentActive = false;
@@ -5930,7 +5904,7 @@ let setCurrentPage = 1;
 
 const setPerPage = 5;
 
-
+let resultFilterTimeout = null;
 
 let currentExamDetailResult = null;
 
@@ -5968,7 +5942,7 @@ let confirmResolve = null;
 
 let chartInstances = {};
 
-
+let presenceUnsub = null;
 
 let presenceMap = new Map();
 
@@ -6004,6 +5978,24 @@ const UnsubManager = (() => {
 // ==========================================
 // QUESTION CACHE — tránh N+1 và re-fetch
 // ==========================================
+let _allQuestionsCache = null; // { bySet: Map<setCode, docs[]>, loadedAt: timestamp }
+
+async function getAllQuestionsOnce() {
+  const CACHE_TTL = 5 * 60 * 1000; // 5 phút
+  if (_allQuestionsCache && (Date.now() - _allQuestionsCache.loadedAt) < CACHE_TTL) {
+    return _allQuestionsCache.bySet;
+  }
+  const snap = await db.collection('questions').get();
+  const bySet = new Map();
+  snap.forEach(d => {
+    const sc = d.data().setCode;
+    if (!bySet.has(sc)) bySet.set(sc, []);
+    bySet.get(sc).push({ docId: d.id, ...d.data() });
+  });
+  _allQuestionsCache = { bySet, loadedAt: Date.now() };
+  return bySet;
+}
+
 // ==========================================
 
 // 3. CÁC HÀM TIỆN ÍCH (UTILITIES)
@@ -6046,13 +6038,13 @@ function onResultDateRangeChange() {
 
     if (wrap) wrap.style.display = (v === 'custom') ? 'flex' : 'none';
 
-    if (v !== 'custom') loadResultList();
+    if (v !== 'custom') applyResultFilters();
 
 }
 
 function applyCustomDateFilter() {
 
-    loadResultList();
+    applyResultFilters();
 
 }
 
@@ -6596,59 +6588,78 @@ function closeModal(id) {
 }
 
 function showPage(id, btn) {
-    if (id === 'session_results') {
-        showPage('exam_rooms', document.querySelector('.menu button[onclick*="exam_rooms"]'));
-        switchRoomTab('results', document.getElementById('roomTab_results'));
-        return;
-    }
-    if (adminPane === 'question_reports' && id !== 'question_reports') {
+
+    if (id !== 'question_reports' && document.getElementById('question_reports').classList.contains('active')) {
         questionReportsView.page = 1;
-        stopQuestionReports();
         closeQuestionReportReview();
     }
-    if (adminPane === 'system' && id !== 'system' && !maintenanceSaving) {
-        adminMaintenanceGate?.stop();
-        adminMaintenanceGate = null;
-    }
-    if (id !== 'exam_rooms') {
-        closeRoomInvigilate();
-        clearTimeout(_roomStatusTimer);
-    }
-    if (id !== 'online_detail') {
-        clearInterval(presencePulse);
-        presencePulse = null;
-    }
-    if (id !== 'results') stopRtStudentResults();
 
-    adminPane = id;
-    document.querySelectorAll('.page').forEach(page => page.classList.toggle('active', page.id === id));
-    const target = btn || [...document.querySelectorAll('.menu button')].find(button =>
-        button.getAttribute('onclick')?.includes("'" + id + "'"));
-    if (target) document.querySelectorAll('.menu button').forEach(button => button.classList.toggle('active', button === target));
-    document.getElementById('sidebar')?.classList.remove('mobile-open');
-    if (!canAdminRead()) return;
-    switch (id) {
-        case 'dashboard': destroyCharts(); renderDashboardCharts(); break;
-        case 'students': openAdminStudents(); break;
-        case 'question_sets': openAdminQuestionSets(); break;
-        case 'study_materials': openAdminStudyMaterials(); break;
-        case 'question_reports': startQuestionReports(); renderQuestionReports(); break;
-        case 'results': loadAllExamResults(); break;
-        case 'notifications': loadNotificationsFromDB(); break;
-        case 'stats': loadStats(); break;
-        case 'system': loadMaintenanceState(); break;
-        case 'online_detail':
-            renderOnlineDetailPage();
-            startMonitorClock();
-            refreshPresenceSnapshot();
-            break;
-        case 'exam_rooms':
-            switchRoomTab('list', document.getElementById('roomTab_list'));
-            document.getElementById('roomScope').value = 'current';
-            for (const filter of ['roomSearch', 'roomFrom', 'roomTo']) document.getElementById(filter).value = '';
-            loadExamRooms();
-            break;
+    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+
+    const page = document.getElementById(id);
+
+    if (page) page.classList.add('active');
+
+    
+
+    if (btn) {
+
+        document.querySelectorAll('.menu button').forEach(b => b.classList.remove('active'));
+
+        btn.classList.add('active');
+
     }
+
+    document.getElementById('sidebar')?.classList.remove('mobile-open');
+
+    
+
+    switch (id) {
+
+        case 'dashboard': loadDashboard(); destroyCharts(); renderDashboardCharts(); break;
+
+        case 'students': loadStudents(); break;
+
+        case 'question_sets': loadQuestionSets(); break;
+
+        case 'study_materials': openAdminStudyMaterials(); break;
+
+        case 'question_reports':
+            startQuestionReports();
+            renderQuestionReports();
+            break;
+
+        case 'results': loadAllExamResults(); break;
+
+        case 'notifications': loadNotificationsFromDB(); break;
+
+        case 'stats': loadStats(); destroyCharts(); renderStatsCharts(); break;
+
+        case 'system': loadMaintenanceState(); break;
+
+        case 'online_detail':
+
+            if (!presenceUnsub) startPresenceListener();
+            renderOnlineDetailPage();
+
+            break;
+
+        case 'session_results':
+            // Tổng hợp kết quả đã được gộp vào tab của Phòng thi Online
+            showPage('exam_rooms', document.querySelector('.menu button[onclick*="exam_rooms"]'));
+            switchRoomTab('results', document.getElementById('roomTab_results'));
+            return;
+
+        case 'exam_rooms':
+            switchRoomTab('list');
+            document.getElementById('roomScope').value = 'current';
+            for (const id of ['roomSearch', 'roomFrom', 'roomTo']) document.getElementById(id).value = '';
+            if (_roomListUnsub) refreshAdminRoomList();
+            else loadExamRooms();
+            break;
+
+    }
+
 }
 
 let adminStudyMaterials = null;
@@ -6686,7 +6697,7 @@ function openAdminStudyMaterials() {
 
 // =========================================================
 
-let _allRooms = [], _roomListRequest = null;
+let _allRooms = [], _roomListUnsub = null;
 let _roomStatusTimer = null;
 let _roomListReady = false, _roomListError = '', _updatingRoomStatus = false;
 
@@ -6706,25 +6717,23 @@ function switchRoomTab(tab, btn) {
     if (tab === 'results') loadSessionResults();
 }
 
-async function loadExamRooms() {
-    if (!canAdminRead() || adminPane !== 'exam_rooms') return;
-    if (_roomListRequest) return _roomListRequest;
+function loadExamRooms() {
+    if (_roomListUnsub) _roomListUnsub();
+    _roomListReady = false;
     _roomListError = '';
     refreshAdminRoomList();
-    _roomListRequest = db.collection('examRooms').get({ source: 'server' });
-    try {
-        const snap = await _roomListRequest;
-        if (!canAdminRead() || adminPane !== 'exam_rooms') return;
+    _roomListUnsub = db.collection('examRooms').onSnapshot({ includeMetadataChanges: true }, snap => {
+        if (snap.metadata?.fromCache) return;
         _allRooms = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
         _roomListReady = true;
+        _roomListError = '';
         refreshAdminRoomList();
         updateScheduledRooms();
-    } catch (error) {
+    }, error => {
         _roomListError = 'Lỗi tải phòng thi: ' + error.message;
+        _roomListUnsub = null;
         refreshAdminRoomList();
-    } finally {
-        _roomListRequest = null;
-    }
+    });
 }
 
 function refreshAdminRoomList() {
@@ -6859,13 +6868,7 @@ async function updateScheduledRooms() {
     }
 }
 
-async function showCreateRoomModal(roomId = null) {
-    try {
-        await loadQuestionSetsFromDB();
-    } catch (error) {
-        return showToast('Chưa tải được danh sách bộ đề: ' + error.message, 'error');
-    }
-    if (!canAdminRead() || adminPane !== 'exam_rooms') return;
+function showCreateRoomModal(roomId = null) {
     _editingRoomId = roomId;
     const modal = document.getElementById('roomModal');
     if (!modal) return;
@@ -7165,7 +7168,6 @@ async function removeDemoFlag(id) {
   if(!confirm('Bỏ đánh dấu demo?'))return;
 
   await db.collection('questionSets').doc(id).update({isGuestDemo:false});
-  markPracticePublication();
 
   (allQuestionSets||[]).forEach(s=>{if(s.id===id)s.isGuestDemo=false;});
 
@@ -7179,8 +7181,8 @@ function logout() {
 
         if (!ok) return;
 
-        adminReady = false;
-        suspendAdminReads();
+        questionReportsView.unsubscribe?.();
+        questionReportsView.unsubscribe = null;
         closeQuestionReportReview();
 
         try {
@@ -7226,40 +7228,37 @@ async function loadGuestExamConfig() {
         console.warn('loadGuestExamConfig lỗi:', e.message);
     }
 }
-let studentDirectoryLoaded = false;
-let adminStudentsRequest = null;
+async function loadStudentsFromDB() {
 
-async function loadStudentsFromDB(force = false) {
-    if (studentDirectoryLoaded && !force) return;
-    if (!adminStudentsRequest) {
-        adminStudentsRequest = db.collection('students').get({ source: 'server' }).then(snapshot => {
-            allStudents = snapshot.docs.map(doc => {
-                const data = doc.data();
-                return { ...data, id: doc.id, code: data.code || doc.id, dob: data.dob || '', status: data.status || 'active' };
-            });
-            studentDirectoryLoaded = true;
-            resultRoster = [];
-            resultRosterReady = true;
-        }).finally(() => { adminStudentsRequest = null; });
-    }
-    return adminStudentsRequest;
-}
-
-async function openAdminStudents(force = false) {
+    // Load toàn bộ (admin cần xem tất cả) — đã có RT listener cập nhật incremental
+    // Dùng cache trước nếu có để hiển thị nhanh
+    let snap;
     try {
-        await loadStudentsFromDB(force);
-        if (!canAdminRead() || adminPane !== 'students') return;
-        loadStudents();
-        loadCourseFilter();
-    } catch (error) {
-        showToast('Chưa tải được học viên: ' + error.message, 'error');
+        snap = await db.collection('students').orderBy('createdAt', 'desc').get({ source: 'cache' });
+        if (snap.empty) throw new Error('cache_empty');
+    } catch(_) {
+        snap = await db.collection('students').orderBy('createdAt', 'desc').get();
     }
+
+    allStudents = snap.docs.map(doc => ({
+
+        id: doc.id,
+
+        ...doc.data(),
+
+        code: doc.data().code || doc.id,
+
+        dob: doc.data().dob || '',
+
+        status: doc.data().status || 'active'
+
+    }));
+
 }
 
 let practiceExportLoad = 0;
 
 function markPracticePublication() {
-    for (const set of allQuestionSets) delete set.actualCount;
     db.collection('systemConfig').doc('publicPracticeRelease').set({
         updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     }, { merge: true }).catch(error => {
@@ -7362,8 +7361,7 @@ async function readPublicPracticeSet(ref, set, status) {
         name: String(set.name || set.title || ref.id),
         description: String(set.description || ''),
         examType: String(set.examType || set.category || 'moto'),
-        fixedPapersEnabled: set.fixedPapersEnabled === true,
-        isGuestDemo: set.isGuestDemo === true
+        fixedPapersEnabled: set.fixedPapersEnabled === true
     };
     if (output.fixedPapersEnabled) {
         output.fixedPaperCount = ExamPapers.count(set);
@@ -7469,37 +7467,52 @@ document.getElementById('practiceExportDialog').addEventListener('cancel', event
     if (document.getElementById('practiceExportClose').disabled) event.preventDefault();
 });
 
-let adminSetsRequest = null;
-let adminSetsReady = false;
+async function loadQuestionSetsFromDB() {
 
-async function loadQuestionSetsFromDB(force = false) {
-    if (adminSetsReady && !force) return;
-    if (!adminSetsRequest) {
-        adminSetsRequest = db.collection('questionSets').get({ source: 'server' }).then(snapshot => {
-            allQuestionSets = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id, code: doc.data().code || doc.id }))
-                .sort((a, b) => (roomTimestampMillis(b.createdAt) || 0) - (roomTimestampMillis(a.createdAt) || 0));
-            adminSetsReady = true;
-        }).finally(() => { adminSetsRequest = null; });
-    }
-    return adminSetsRequest;
-}
-
-async function openAdminQuestionSets(force = false) {
+    // Chạy guestExamConfig song song với questionSets query
+    let _qsetSnap;
     try {
-        await loadQuestionSetsFromDB(force);
-        if (!canAdminRead() || adminPane !== 'question_sets') return;
-        loadQuestionSets();
-        await Promise.allSettled(allQuestionSets.filter(set => set.actualCount == null).map(async set => {
-            set.actualCount = await LuatgtFirestoreRead.count(auth, 'questions', { filters: [['setCode', '==', set.code]] });
-        }));
-        if (canAdminRead() && adminPane === 'question_sets') loadQuestionSets();
-    } catch (error) {
-        showToast('Chưa tải được bộ đề: ' + error.message, 'error');
+        _qsetSnap = await db.collection('questionSets').orderBy('createdAt', 'desc').get({ source: 'cache' });
+        // Cache hit nhưng rỗng → không tin cậy, fallback server
+        if (_qsetSnap.empty) throw new Error('cache_empty');
+    } catch(_) {
+        _qsetSnap = await db.collection('questionSets').orderBy('createdAt', 'desc').get();
     }
+
+    const [snap] = await Promise.all([
+        Promise.resolve(_qsetSnap),
+        loadGuestExamConfig()
+    ]);
+
+    allQuestionSets = snap.docs.map(doc => ({ ...doc.data(), id: doc.id, code: doc.data().code || doc.id }));
+
+    await refreshActualQuestionCounts();
+
 }
 
+async function refreshActualQuestionCounts() {
+
+    try {
+
+        // Tải toàn bộ questions 1 lần, đếm theo set ở client (thay vì N queries)
+        const bySet = await getAllQuestionsOnce();
+        allQuestionSets.forEach(set => {
+            set.actualCount = (bySet.get(set.code) || []).length;
+        });
+
+    } catch (e) {
+
+        console.warn('Lỗi refreshActualQuestionCounts:', e.message);
+
+    }
+
+}
+
+let rtAllExamUnsub = null;
 let examResultsReady = false;
+let studentDirectoryReady = false;
 let examResultsError = '';
+let examResultsVersion = 0;
 let liveFeedItems = [];
 
 function safeSet(id, value) {
@@ -7509,7 +7522,7 @@ function safeSet(id, value) {
 
 function studentIndex() {
     const index = new Map();
-    for (const student of getAdminRoster()) {
+    for (const student of allStudents) {
         if (student.id) index.set(student.id, student);
         if (student.code) index.set(student.code, student);
     }
@@ -7518,6 +7531,67 @@ function studentIndex() {
 
 function resultStudentCode(result) {
     return String(result.studentCode || result.studentId || result.code || '');
+}
+
+function applyExamResultsSnapshot(snapshot) {
+    allResults = snapshot.docs.map(doc => {
+        const data = doc.data();
+        const time = roomTimestampMillis(data.timestamp);
+        return { ...data, id: doc.id, timestamp: Number.isFinite(time) ? new Date(time) : null };
+    }).sort((a, b) => (b.timestamp?.getTime() ?? -Infinity) - (a.timestamp?.getTime() ?? -Infinity) ||
+        a.id.localeCompare(b.id));
+    examResultsReady = true;
+    examResultsError = '';
+    examResultsVersion++;
+    updateLastUpdateTime();
+    refreshExamResultViews();
+}
+
+function refreshExamResultViews() {
+    const directory = studentIndex();
+    for (const result of allResults) {
+        const key = resultStudentCode(result);
+        const student = directory.get(key);
+        result.studentCode = student?.code || key;
+        result.studentName = student?.name || result.studentName || key || '—';
+        result.displayUnit = safeText(student?.unit).trim() || safeText(result.studentUnit).trim();
+    }
+    loadStats();
+    refreshTodayExams();
+    buildDashboardSeriesFromResults();
+    if (document.getElementById('dashboard')?.classList.contains('active')) {
+        destroyCharts();
+        renderDashboardCharts();
+    }
+    if (document.getElementById('results')?.classList.contains('active')) loadAllExamResults();
+    if (document.getElementById('roomTabPanel_results')?.style.display === '' &&
+        document.getElementById('sessionRoomSelect')?.value) onSessionRoomChange();
+    if (_invigRoomId) refreshInvigilateResults();
+}
+
+function startRealtimeDashboard() {
+    if (!rtAllExamUnsub) startRealtimeAllExams();
+    startRealtimeStudents();
+}
+
+function startRealtimeAllExams() {
+    if (rtAllExamUnsub) rtAllExamUnsub();
+    rtAllExamUnsub = db.collection('examResults').onSnapshot({ includeMetadataChanges: true }, snap => {
+        if (!snap.metadata?.fromCache && !snap.metadata?.hasPendingWrites) applyExamResultsSnapshot(snap);
+    }, error => {
+        rtAllExamUnsub = null;
+        examResultsError = 'Lỗi tải kết quả: ' + error.message;
+        examResultsReady = false;
+        refreshExamResultViews();
+        console.warn(examResultsError);
+    });
+}
+
+async function loadAllResultsFromDB() {
+    const version = examResultsVersion;
+    const snapshot = await db.collection('examResults').get({ source: 'server' });
+    if (version === examResultsVersion) applyExamResultsSnapshot(snapshot);
+    if (!rtAllExamUnsub) startRealtimeAllExams();
 }
 
 const examClockFormatter = new Intl.DateTimeFormat('vi-VN', {
@@ -7536,11 +7610,61 @@ function getDashboardExamPoints(result) {
     return Number.isInteger(correct) && correct >= 0 && correct <= total ? correct / total * EXAM_POINT_SCALE : null;
 }
 
+function refreshTodayExams() {
+    if (!examResultsReady) {
+        for (const id of ['todayExams', 'todayPass', 'todayFail', 'avgScoreD', 'bestTodayD']) safeSet(id, '—');
+        return;
+    }
+    const start = roomDayMillis(roomDateTimeInputValue(Date.now()).slice(0, 10));
+    const end = start + EXAM_DAY_MS;
+    const today = allResults.filter(result => result.timestamp && result.timestamp >= start && result.timestamp < end);
+    const passed = today.filter(result => result.passed === true).length;
+    const scores = today.map(getDashboardExamPoints).filter(Number.isFinite);
+    safeSet('todayExams', today.length);
+    safeSet('todayPass', passed);
+    safeSet('todayFail', today.length - passed);
+    safeSet('avgScoreD', scores.length ? formatExamPoints(scores.reduce((sum, score) => sum + score, 0) / scores.length) : '—');
+    safeSet('bestTodayD', scores.length ? formatExamPoints(scores.reduce((best, score) => Math.max(best, score), 0)) : '—');
+    renderActivityTable(today);
+    liveFeedItems = today.slice(0, 20).map(result => ({
+        type: result.passed === true ? 'pass' : 'fail',
+        name: result.studentName,
+        time: examClockFormatter.format(result.timestamp),
+        text: `${result.setName || result.setCode || '—'} • ${result.correctCount ?? result.score ?? 0}/${result.totalQuestions || 0}`
+    }));
+    renderLiveFeed();
+}
+
+function startRealtimeStudents() {
+    if (rtStudentUnsub) rtStudentUnsub();
+    studentDirectoryReady = false;
+    let renderTimer = null;
+    rtStudentUnsub = db.collection('students').onSnapshot({ includeMetadataChanges: true }, snapshot => {
+        if (snapshot.metadata?.fromCache) return;
+        allStudents = snapshot.docs.map(doc => {
+            const data = doc.data();
+            return { ...data, id: doc.id, code: data.code || doc.id, status: data.status || 'active' };
+        });
+        studentDirectoryReady = true;
+        clearTimeout(renderTimer);
+        renderTimer = setTimeout(() => {
+            loadDashboard();
+            updateStudentStats();
+            loadCourseFilter();
+            if (document.getElementById('students')?.classList.contains('active')) applyFilters(true);
+            if (document.getElementById('question_reports').classList.contains('active')) renderQuestionReports();
+            updateOnlineUI();
+            refreshExamResultViews();
+            updateLastUpdateTime();
+        }, 200);
+    }, error => console.warn('Lỗi đồng bộ danh bạ:', error.message));
+}
+
 function updateLastUpdateTime() {
 
     const el = document.getElementById('lastUpdateTime');
 
-    if (el) el.textContent = examClockFormatter.format(Date.now());
+    const _n=new Date(); if(el) el.textContent=`${String(_n.getHours()).padStart(2,'0')}:${String(_n.getMinutes()).padStart(2,'0')}:${String(_n.getSeconds()).padStart(2,'0')}`;
 
 }
 
@@ -7623,7 +7747,7 @@ let presenceError = '';
 let presencePulse = null;
 let liveExamTimers = [];
 
-function getPresenceIndex(now = presenceLastUpdate ?? Date.now()) {
+function getPresenceIndex(now = Date.now()) {
     const directory = studentIndex();
     const index = new Map();
     for (const [docId, data] of presenceMap) {
@@ -7646,49 +7770,58 @@ function getPresenceIndex(now = presenceLastUpdate ?? Date.now()) {
     return index;
 }
 
-async function refreshPresenceSnapshot(roomId = null) {
-    if (!canAdminRead()) return;
-    if (adminPresenceRequest?.roomId === roomId) return adminPresenceRequest.promise;
-    const request = { roomId, promise: null };
-    adminPresenceRequest = request;
-    const collection = db.collection('presence');
-    const query = roomId ? collection.where('currentRoomId', '==', roomId)
-        : collection.where('lastActive', '>=', new Date(Date.now() - PRACTICE_STALE_MS));
-    request.promise = (async () => {
-        try {
-            const snapshot = await query.get({ source: 'server' });
-            if (adminPresenceRequest !== request || !canAdminRead() ||
-                (roomId ? _invigRoomId !== roomId : adminPane !== 'online_detail')) return;
-            presenceMap = new Map(snapshot.docs.map(doc => [doc.id, doc.data()]));
-            presenceLastUpdate = Date.now();
-            adminPresenceLoadedRoom = roomId;
-            presenceError = '';
-            updateOnlineUI();
-        } catch (error) {
-            if (adminPresenceRequest !== request) return;
-            presenceError = 'Lỗi tải giám sát: ' + error.message;
-            updateOnlineUI();
-        } finally {
-            if (adminPresenceRequest === request) adminPresenceRequest = null;
-        }
-    })();
-    return request.promise;
-}
-
-function startMonitorClock() {
-    if (presencePulse) return;
+function startPresenceListener() {
+    if (presenceUnsub) presenceUnsub();
+    let renderTimer = null;
+    presenceUnsub = db.collection('presence').onSnapshot({ includeMetadataChanges: true }, snap => {
+        if (snap.metadata?.fromCache) return;
+        presenceMap = new Map(snap.docs.map(doc => [doc.id, doc.data()]));
+        presenceLastUpdate = Date.now();
+        presenceError = '';
+        clearTimeout(renderTimer);
+        renderTimer = setTimeout(updateOnlineUI, 150);
+    }, error => {
+        presenceError = 'Lỗi tải giám sát: ' + error.message;
+        presenceUnsub = null;
+        presenceMap.clear();
+        updateOnlineUI();
+    });
+    clearInterval(presencePulse);
+    let tick = 0;
     presencePulse = setInterval(() => {
-        if (adminPane !== 'online_detail' || !canAdminRead()) return;
         for (const entry of liveExamTimers) {
             const element = document.getElementById('lm_timer_' + entry.code);
             if (element) element.textContent = formatSeconds(liveExamTimeRemaining(entry));
         }
+        if (++tick % 4 === 0) updateOnlineUI();
     }, 1000);
 }
 
 function updateOnlineUI() {
-    if (adminPane === 'online_detail') renderLiveMonitorTable();
-    if (_invigRoomId) _buildInvigilateStudents();
+    const index = getPresenceIndex();
+    const online = [...index.values()].filter(entry => entry.online);
+    const examing = online.filter(entry => entry.activity === 'exam').length;
+    for (const student of allStudents) {
+        const entry = index.get(student.code || student.id);
+        student.isOnline = entry?.online === true;
+        student.currentSection = student.isOnline ? entry.section : null;
+        student.lastActive = student.isOnline ? new Date(entry.lastMs) : null;
+    }
+
+    const ready = presenceLastUpdate !== null && !presenceError;
+    safeSet('onlineCount', ready ? online.length : '—');
+    safeSet('examingCount', ready ? examing : '—');
+    safeSet('browsingCount', ready ? online.length - examing : '—');
+    safeSet('guestOnlineCount', ready ? online.filter(entry => entry.isGuest).length : '—');
+    const liveBadge = document.getElementById('onlineLiveBadge');
+    if (liveBadge) liveBadge.style.display = ready && online.length ? 'inline-block' : 'none';
+    const sidebarBadge = document.getElementById('sidebarOnlineBadge');
+    if (sidebarBadge) {
+        sidebarBadge.textContent = examing;
+        sidebarBadge.style.display = ready && examing ? 'inline-block' : 'none';
+    }
+    if (document.getElementById('online_detail')?.classList.contains('active')) renderLiveMonitorTable(index);
+    if (_invigRoomId) _buildInvigilateStudents(index);
 }
 
 // ==========================================
@@ -7696,6 +7829,48 @@ function updateOnlineUI() {
 // 6. DASHBOARD CHỨC NĂNG
 
 // ==========================================
+
+function loadDashboard() {
+
+    const total  = allStudents.length;
+
+    const active = allStudents.filter(s => s.status === 'active').length;
+
+    const locked = allStudents.filter(s => s.status === 'locked').length;
+
+    safeSet('totalStudents', total);
+
+    safeSet('activeStudents', active);
+
+    safeSet('lockedStudentsD', locked);
+
+    safeSet('warningCount', locked);
+
+    safeSet('totalSets', allQuestionSets.filter(s => s.status === 'active').length);
+
+    // Live feed initial state
+
+    if (!liveFeedItems.length) renderLiveFeed();
+
+}
+
+function buildDashboardSeriesFromResults() {
+    const today = roomDayMillis(roomDateTimeInputValue(Date.now()).slice(0, 10));
+    const first = today - 6 * EXAM_DAY_MS;
+    const counts = Array(7).fill(0);
+    const passFail = { pass: 0, fail: 0 };
+    for (const result of examResultsReady ? allResults : []) {
+        if (result.passed === true) passFail.pass++;
+        else passFail.fail++;
+        const index = result.timestamp ? Math.floor((result.timestamp.getTime() - first) / EXAM_DAY_MS) : -1;
+        if (index >= 0 && index < counts.length) counts[index]++;
+    }
+    dashboardExamSeries = counts.map((value, index) => {
+        const date = roomDateTimeInputValue(first + index * EXAM_DAY_MS).slice(0, 10);
+        return { label: date.slice(8, 10) + '/' + date.slice(5, 7), value };
+    });
+    dashboardPassFail = passFail;
+}
 
 function destroyCharts() {
 
@@ -8117,7 +8292,7 @@ async function toggleStatus(code) {
 
         updateStudentStats();
 
-        runAdminPoll(false, true);
+        loadDashboard();
 
         showToast(`${s.name}: ${nextStatus === 'active' ? '✅ Mở khóa thành công' : '🔒 Đã khóa'}`, nextStatus === 'active' ? 'success' : 'warning');
 
@@ -8325,7 +8500,7 @@ async function saveStudent() {
         closeModal('studentModal');
         loadCourseFilter();
         loadStudents();
-        runAdminPoll(false, true);
+        loadDashboard();
     } catch (error) {
         showToast('Lỗi lưu học viên: ' + error.message, 'error');
     } finally {
@@ -8354,7 +8529,7 @@ async function deleteStudent(code) {
 
         showToast(`Đã xóa ${code}`, 'success');
 
-        loadStudents(); loadCourseFilter(); runAdminPoll(false, true);
+        loadStudents(); loadCourseFilter(); loadDashboard();
 
     } catch (e) { showToast('Lỗi: ' + e.message, 'error'); } finally { hideLoading(); }
 
@@ -8557,7 +8732,7 @@ async function processExcelImport() {
         if (imported) {
             loadCourseFilter();
             loadStudents();
-            runAdminPoll(false, true);
+            loadDashboard();
         }
     }
 }
@@ -9122,7 +9297,7 @@ async function toggleSetStatus(code, newStatus) {
 
         markPracticePublication(); showToast('Đã cập nhật trạng thái', 'success');
 
-        loadQuestionSets(); runAdminPoll(false, true);
+        loadQuestionSets(); loadDashboard();
 
     } catch (e) { showToast('Lỗi: ' + e.message, 'error'); }
 
@@ -9467,7 +9642,7 @@ async function saveNewQuestionSet() {
         markPracticePublication();
         showToast('Tạo bộ đề thành công!', 'success');
         if (fixed) showConfigPage(code);
-        else { backToQuestionSets(); loadQuestionSets(); runAdminPoll(false, true); }
+        else { backToQuestionSets(); loadQuestionSets(); loadDashboard(); }
     } catch (error) {
         showToast(practiceExportError(error), 'error');
     } finally {
@@ -9515,7 +9690,7 @@ async function deleteSet(code) {
 
         markPracticePublication(); showToast('Đã xóa bộ đề!', 'success');
 
-        loadQuestionSets(); runAdminPoll(false, true);
+        loadQuestionSets(); loadDashboard();
 
     } catch (e) { showToast('Lỗi: ' + e.message, 'error'); } finally { hideLoading(); }
 
@@ -10217,6 +10392,7 @@ async function saveLietQuestions() {
 
         }
 
+        _allQuestionsCache = null;
         markPracticePublication(); showToast('Đã lưu câu hỏi liệt!', 'success');
 
         pendingLietQuestions = [];
@@ -10999,6 +11175,7 @@ async function saveAndClose() {
 
         }
 
+        _allQuestionsCache = null;
         markPracticePublication(); showToast('Đã lưu câu hỏi thành công!', 'success');
 
         tempQuestions = [];
@@ -11051,7 +11228,7 @@ async function showViewQuestionsPage(setCode) {
     const set = allQuestionSets.find(item => item.code === setCode);
     if (!set) return;
     currentViewSetCode = setCode;
-    currentViewGroupFilter = set.groupDetails?.length ? 0 : -1;
+    currentViewGroupFilter = -1;
     viewQPage = 1;
     selectedViewQuestions.clear();
     showPage('view_questions_page');
@@ -11064,7 +11241,7 @@ async function showViewQuestionsPage(setCode) {
     function createTab(label, value) {
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = 'group-tab-btn' + (value === currentViewGroupFilter ? ' active' : '');
+        button.className = 'group-tab-btn' + (value === -1 ? ' active' : '');
         button.textContent = label;
         button.addEventListener('click', () => {
             if (currentViewGroupFilter !== value) selectedViewQuestions.clear();
@@ -11072,7 +11249,7 @@ async function showViewQuestionsPage(setCode) {
             tabs.querySelector('.active')?.classList.remove('active');
             button.classList.add('active');
             viewQPage = 1;
-            loadQuestionsForSet(setCode);
+            renderViewQuestions();
         });
         tabs.appendChild(button);
     }
@@ -11085,24 +11262,24 @@ async function showViewQuestionsPage(setCode) {
 }
 
 async function loadQuestionsForSet(setCode) {
-    if (!canAdminRead() || adminPane !== 'view_questions_page') return;
     const request = ++questionListRequest;
     const container = document.getElementById('viewQuestionsListContainer');
     container.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-muted);">Đang tải câu hỏi...</div>';
-    const base = db.collection('questions').where('setCode', '==', setCode);
-    const group = currentViewGroupFilter;
-    const byGroup = index => base.where('groupIndex', 'in', [index, String(index)]);
-    const queries = group === -99 ? [byGroup(-1), base.where('isLiet', '==', true), base.where('isLietQuestion', '==', true)]
-        : [group === -1 ? base : byGroup(group === -98 ? -1 : group)];
+    const query = db.collection('questions').where('setCode', '==', setCode);
     document.getElementById('viewQPagination')?.replaceChildren();
     document.getElementById('viewQCount').textContent = '0';
     allViewQuestions = [];
     updateViewLietSelection();
     try {
-        const snapshots = await Promise.all(queries.map(query => query.get({ source: 'server' })));
-        if (request !== questionListRequest || currentViewSetCode !== setCode || adminPane !== 'view_questions_page') return;
-        const docs = new Map(snapshots.flatMap(snapshot => snapshot.docs).map(doc => [doc.id, doc]));
-        allViewQuestions = [...docs.values()].map(doc => ({ ...doc.data(), docId: doc.id }))
+        let snapshot;
+        try {
+            snapshot = await query.get({ source: 'server' });
+        } catch (error) {
+            snapshot = await query.get({ source: 'cache' });
+            if (snapshot.empty) throw error;
+        }
+        if (request !== questionListRequest || currentViewSetCode !== setCode) return;
+        allViewQuestions = snapshot.docs.map(doc => ({ ...doc.data(), docId: doc.id }))
             .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || a.docId.localeCompare(b.docId));
         document.getElementById('viewQCount').textContent = allViewQuestions.length;
         renderViewQuestions();
@@ -11153,6 +11330,7 @@ async function saveSelectedQuestionFlags(isLiet) {
             });
             saved += changed.length;
             skipped += questions.length - changed.length;
+            if (changed.length) _allQuestionsCache = null;
             if (currentViewSetCode === code) {
                 const marked = new Set(changed);
                 allViewQuestions.forEach(question => { if (marked.has(question.docId)) question.isLiet = isLiet; });
@@ -11467,6 +11645,9 @@ async function saveEditedQuestion() {
         hideLoading();
     }
 
+    const cachedQuestions = _allQuestionsCache?.bySet.get(code);
+    const cachedIndex = cachedQuestions?.findIndex(question => question.docId === original.docId) ?? -1;
+    if (cachedIndex >= 0) cachedQuestions[cachedIndex] = savedQuestion;
     if (currentViewSetCode === code) {
         const index = allViewQuestions.findIndex(question => question.docId === original.docId);
         if (index >= 0) allViewQuestions[index] = savedQuestion;
@@ -11489,6 +11670,7 @@ async function confirmDeleteQuestion(docId, num) {
 
         await db.collection('questions').doc(docId).delete();
 
+        _allQuestionsCache = null;
         selectedViewQuestions.delete(docId);
         allViewQuestions = allViewQuestions.filter(x => x.docId !== docId);
 
@@ -11504,16 +11686,28 @@ async function confirmDeleteQuestion(docId, num) {
 
 // ==========================================
 
-function getResultFilters() {
+function debounceResultFilter() {
+
+    clearTimeout(resultFilterTimeout);
+
+    resultFilterTimeout = setTimeout(applyResultFilters, 300);
+
+}
+
+function applyResultFilters(preservePage = false) {
+    clearTimeout(resultFilterTimeout);
     const search = roomSearchText(document.getElementById('resultSearchStudent')?.value);
     const setFilter = document.getElementById('resultFilterSet')?.value || '';
     const studentFilter = document.getElementById('resultFilterByStudent')?.value || '';
+    const unitStudents = search ? allStudents.filter(student =>
+        (!studentFilter || student.code === studentFilter) && roomSearchText(student.unit).includes(search)
+    ) : [];
     const statusFilter = document.getElementById('resultFilterStatus')?.value || '';
     const dateRange = document.getElementById('resultDateRange')?.value || 'all';
     const day = roomDateTimeInputValue(Date.now()).slice(0, 10);
     const today = roomDayMillis(day);
     let fromDate = -Infinity, untilDate = Infinity;
-    if (['today', 'week', 'month'].includes(dateRange)) {
+    if (dateRange === 'today' || dateRange === 'week' || dateRange === 'month') {
         const weekday = new Date(day + 'T00:00:00Z').getUTCDay() || 7;
         fromDate = dateRange === 'month' ? roomDayMillis(day.slice(0, 7) + '-01')
             : dateRange === 'week' ? today - (weekday - 1) * EXAM_DAY_MS : today;
@@ -11528,14 +11722,6 @@ function getResultFilters() {
         if (Number.isFinite(from)) fromDate = from;
         if (Number.isFinite(to)) untilDate = to + EXAM_DAY_MS;
     }
-    return { search, setFilter, studentFilter, statusFilter, fromDate, untilDate };
-}
-
-function applyResultFilters(preservePage = false) {
-    const { search, setFilter, studentFilter, statusFilter, fromDate, untilDate } = resultState.scope || getResultFilters();
-    const unitStudents = search ? getAdminRoster().filter(student =>
-        (!studentFilter || student.code === studentFilter) && roomSearchText(student.unit).includes(search)
-    ) : [];
 
     filteredResults = examResultsReady ? allResults.filter(result => {
         if (search && ![result.studentCode, result.studentName, result.displayUnit]
@@ -11551,8 +11737,7 @@ function applyResultFilters(preservePage = false) {
 
     resultCurrentPage = preservePage === true ? Math.min(resultCurrentPage, Math.max(1, Math.ceil(filteredResults.length / 5))) : 1;
     updateResultStats();
-    safeSet('resultScopeHint', examResultsReady && resultState.partial ? 'Chỉ số của những lượt đã tải. Bấm Tải thêm 50 lượt để xem tiếp.' : '');
-    renderResultsTable(resultRosterReady || studentDirectoryLoaded ? unitStudents.length : 0);
+    renderResultsTable(studentDirectoryReady ? unitStudents.length : 0);
     return unitStudents;
 }
 
@@ -11580,15 +11765,13 @@ function summarizeResultsByStudent(results, unitStudents) {
     return [...students.values()].sort((a, b) => compareStudentCodes(a.code, b.code));
 }
 
-async function printExamResults() {
-    const search = document.getElementById('resultSearchStudent').value.trim();
-    try {
-        if (search) await readAdminRoster();
-        if (!await loadResultList({ complete: true })) return;
-    } catch (error) {
-        return showToast('Chưa tải được dữ liệu để in: ' + error.message, 'error');
-    }
+function printExamResults() {
     const unitStudents = applyResultFilters(true);
+    if (!examResultsReady) return showToast(examResultsError || 'Đang tải kết quả thi…', 'warning');
+    const search = document.getElementById('resultSearchStudent').value.trim();
+    if (search && !studentDirectoryReady) {
+        return showToast('Chưa đồng bộ xong danh sách học viên để in theo đơn vị.', 'warning');
+    }
 
     const students = summarizeResultsByStudent(filteredResults, unitStudents);
     if (!students.length) return showToast('Không có kết quả phù hợp để in.', 'warning');
@@ -11792,7 +11975,7 @@ function onStudentFilterChange() {
 
     }
 
-    loadResultList();
+    applyResultFilters();
 
 }
 
@@ -11823,32 +12006,44 @@ function startRtStudentResults(studentCode) {
     rtStudentActive = true;
     const btn = document.getElementById('btnRtExamResults');
     if (btn) {
-        btn.textContent = 'Theo dõi HV: BẬT';
+        btn.textContent = '📡 Real-time: BẬT';
         btn.style.background = '#0dcaf0';
         btn.style.color = '#003d4d';
     }
     const panel = document.getElementById('rtStudentPanel');
     if (panel) panel.style.display = 'block';
-    refreshWatchedStudent();
+    renderRtStudentResults();
+}
+
+function renderRtStudentResults() {
+    if (!rtStudentActive) return;
+    const code = rtResultStudentCode;
+    const student = studentIndex().get(code);
+    safeSet('rtStudentName', student ? `${student.name} (${code})` : code);
+    const results = allResults.filter(result => result.studentCode === code);
+    const latest = results[0];
+    const summary = latest ? [
+        `Kết quả mới nhất ${latest.correctCount ?? latest.score ?? 0}/${latest.totalQuestions || 0}`,
+        latest.passed === true ? '✓ ĐẠT' : '✗ KHÔNG ĐẠT',
+        formatRoomDateTime(latest.timestamp), latest.setName || latest.setCode || '—', `${results.length} lượt`
+    ].join(' · ') : 'Chưa có kết quả nào.';
+    safeSet('rtStudentLatest', examResultsReady ? summary : examResultsError || 'Đang tải kết quả…');
 }
 
 function stopRtStudentResults() {
     rtResultStudentCode = '';
     rtStudentActive = false;
     const btn = document.getElementById('btnRtExamResults');
-    if (btn) { btn.textContent = 'Theo dõi HV: TẮT'; btn.style.background = 'white'; btn.style.color = '#0c5460'; }
+    if (btn) { btn.textContent = '📡 Real-time: TẮT'; btn.style.background = 'white'; btn.style.color = '#0c5460'; }
     const panel = document.getElementById('rtStudentPanel');
     if (panel) panel.style.display = 'none';
 }
 
 async function showExamDetail(resultId) {
 
-    if (!canAdminRead()) return;
-    const pane = adminPane;
-    let result;
-    try { result = await readOneAdminResult(resultId); }
-    catch (error) { return showToast(error.message, 'error'); }
-    if (!canAdminRead() || adminPane !== pane) return;
+    const result = allExamResults.find(r => r.id === resultId);
+
+    if (!result) return;
 
     document.getElementById('examDetailTitle').textContent = `Chi tiết bài thi - ${result.studentName} (${result.studentCode})`;
 
@@ -12035,26 +12230,34 @@ let currentProfileCode = null;
 let currentProfileExamDetailId = null;
 
 async function showStudentProfile(code) {
-    if (!canAdminRead()) return;
+
+    const student = allStudents.find(s => s.code === code);
+
+    if (!student) return showToast('Không tìm thấy học viên!', 'error');
+
     currentProfileCode = code;
-    showLoading('Đang tải hồ sơ và lịch sử thi…');
-    let student, results;
+
+    document.getElementById('studentProfileTitle').textContent = `📋 Hồ sơ học viên: ${student.name}`;
+
+    // Load fresh results from DB for this student
+
+    showLoading('Đang tải lịch sử thi...');
+
+    let results = allResults.filter(result => result.studentCode === code);
     try {
-        const known = studentIndex().get(code);
-        const record = allStudents.find(item => item.code === code);
-        const doc = record ? null : await db.collection('students').doc(known?.id || code).get({ source: 'server' });
-        student = record || (doc?.exists ? { ...doc.data(), id: doc.id, code } : known);
-        if (!student) {
-            const result = allResults.find(item => item.studentCode === code);
-            student = { code, name: result?.studentName || code, unit: result?.displayUnit };
+        if (!examResultsReady) {
+            const snap = await db.collection('examResults').where('studentCode', '==', code).get();
+            results = snap.docs.map(doc => {
+                const data = doc.data();
+                const time = roomTimestampMillis(data.timestamp);
+                return { ...data, id: doc.id, timestamp: Number.isFinite(time) ? new Date(time) : null };
+            }).sort((a, b) => (b.timestamp?.getTime() ?? -Infinity) - (a.timestamp?.getTime() ?? -Infinity));
         }
-        if (!canAdminRead()) return;
-        results = await queryStudentResultSummaries([student]);
     } catch (error) {
-        return showToast('Lỗi tải lịch sử thi: ' + error.message, 'error');
+        showToast('Lỗi tải lịch sử thi: ' + error.message, 'error');
+        return;
     } finally { hideLoading(); }
-    if (!canAdminRead() || currentProfileCode !== code) return;
-    document.getElementById('studentProfileTitle').textContent = '📋 Hồ sơ học viên: ' + student.name;
+    if (currentProfileCode !== code) return;
 
     const passed     = results.filter(r => r.passed).length;
 
@@ -12210,18 +12413,24 @@ async function showStudentProfile(code) {
 
 }
 
-async function showProfileExamDetail(resultId) {
-    if (!canAdminRead()) return;
-    const code = currentProfileCode;
-    try {
-        const result = await readOneAdminResult(resultId);
-        if (canAdminRead() && currentProfileCode === code &&
-            document.getElementById('studentProfileModal').classList.contains('show')) {
-            renderProfileExamDetail(result);
-        }
-    } catch (error) {
-        showToast(error.message, 'error');
+function showProfileExamDetail(resultId) {
+
+    const r = (window._profileResults || []).find(x => x.id === resultId);
+
+    if (!r) {
+
+        // Try allExamResults
+
+        const found = allExamResults.find(x => x.id === resultId);
+
+        if (found) return renderProfileExamDetail(found);
+
+        return showToast('Không tìm thấy dữ liệu bài thi!', 'error');
+
     }
+
+    renderProfileExamDetail(r);
+
 }
 
 function renderProfileExamDetail(r) {
@@ -12542,10 +12751,8 @@ function renderNotificationsList() {
 
 }
 
-async function openCreateNotificationModal() {
-    try { await readAdminRoster(); }
-    catch (error) { return showToast('Chưa tải được danh sách nhận thông báo: ' + error.message, 'error'); }
-    if (!canAdminRead() || adminPane !== 'notifications') return;
+function openCreateNotificationModal() {
+
     currentEditingNotiId = null;
 
     document.getElementById('notiModalTitle').textContent = 'Tạo thông báo mới';
@@ -12690,13 +12897,13 @@ async function saveNotification() {
 
     if (status === 'sent') {
 
-        if (targetType === 'all') recipientCount = getAdminRoster().filter(s => s.status === 'active').length;
+        if (targetType === 'all') recipientCount = allStudents.filter(s => s.status === 'active').length;
 
         else if (targetType === 'individual') recipientCount = targetDetail.split(',').filter(Boolean).length;
 
-        else if (targetType === 'course') recipientCount = getAdminRoster().filter(s => s.status === 'active' && s.course === targetDetail).length;
+        else if (targetType === 'course') recipientCount = allStudents.filter(s => s.status === 'active' && s.course === targetDetail).length;
 
-        else recipientCount = getAdminRoster().filter(s => s.status === 'active' && s.object === target).length;
+        else recipientCount = allStudents.filter(s => s.status === 'active' && s.object === target).length;
 
     }
 
@@ -12802,7 +13009,7 @@ async function sendNotificationNow(notiId, silent = false) {
 
     if (!silent) showToast('📨 Đã gửi thông báo!', 'success');
 
-    if (adminPane === 'notifications') await loadNotificationsFromDB();
+    await loadNotificationsFromDB();
 
   } catch(e) {
 
@@ -13113,28 +13320,43 @@ function parseDateTimeVN() {
 }
 
 async function checkScheduledNotifications() {
-    if (!canAdminRead()) return;
+
+  const now = new Date();
+
+  const scheduled = allNotifications.filter(n => {
+
+    if (n.status !== 'scheduled') return false;
+
+    if (!n.scheduledAt) return false;
+
+    const sa = n.scheduledAt?.toDate ? n.scheduledAt.toDate() : new Date(n.scheduledAt);
+
+    return sa <= now;
+
+  });
+
+  for (const n of scheduled) {
+
     try {
-        const snapshot = await db.collection('notifications').where('status', '==', 'scheduled').get({ source: 'server' });
-        if (!canAdminRead()) return;
-        const due = snapshot.docs.filter(doc => roomTimestampMillis(doc.data().scheduledAt) <= Date.now());
-        for (const doc of due) {
-            if (!canAdminRead()) return;
-            await db.runTransaction(async transaction => {
-                const latest = await transaction.get(doc.ref);
-                const notification = latest.data();
-                if (canAdminRead() && notification?.status === 'scheduled' && roomTimestampMillis(notification.scheduledAt) <= Date.now()) {
-                    transaction.update(doc.ref, { status: 'sent', sentAt: firebase.firestore.FieldValue.serverTimestamp() });
-                }
-            });
-        }
-        if (due.length && canAdminRead() && adminPane === 'notifications') await loadNotificationsFromDB();
-    } catch (error) {
-        console.warn('Chưa kiểm tra được lịch gửi thông báo:', error.message);
+
+      console.log('[Scheduler] Tự động gửi:', n.id, n.title);
+
+      await sendNotificationNow(n.id, true); // silent = true, không hỏi confirm
+
+      showToast(`📨 Đã tự động gửi: "${n.title}"`, 'success', 4000);
+
+    } catch (e) {
+
+      console.warn('[Scheduler] Lỗi:', n.id, e.message);
+
     }
+
+  }
+
 }
 
 // ==========================================
+
 // 14. ONLINE CHI TIẾT & THỐNG KÊ (STATS)
 
 // ==========================================
@@ -13157,7 +13379,7 @@ function filterOnlineDetail() {
 
 function loadStats() {
     const totals = new Map();
-    for (const result of detailedStatsResults || []) {
+    for (const result of examResultsReady ? allResults : []) {
         if (!result.studentCode) continue;
         const score = Number(result.correctCount ?? result.score) || 0;
         const record = totals.get(result.studentCode) || { count: 0, best: 0, sum: 0, passed: false };
@@ -13168,18 +13390,20 @@ function loadStats() {
         totals.set(result.studentCode, record);
     }
 
-    const enriched = getAdminRoster().filter(student => totals.has(student.code || student.id)).map(student => {
+    const enriched = allStudents.filter(student => totals.has(student.code || student.id)).map(student => {
         const record = totals.get(student.code || student.id);
         return { ...student, exams: record.count, bestScore: record.best, avgScore: Math.round(record.sum / record.count) };
     });
     const passed = [...totals.values()].filter(record => record.passed).length;
     const rate = totals.size ? `${Math.round(passed * 100 / totals.size)}%` : '—';
     const average = enriched.length ? Math.round(enriched.reduce((sum, student) => sum + student.avgScore, 0) / enriched.length) : '—';
-
-    safeSet('statTotalExams', detailedStatsResults?.length ?? '—');
+    const value = examResultsReady ? allResults.length : examResultsError ? '—' : '…';
+    safeSet('statTotalExams', value);
+    safeSet('totalExamsD', value);
     safeSet('statPassRate', rate);
+    safeSet('passRateD', rate);
     safeSet('statAvgScore', average);
-    safeSet('statActiveStudents', detailedStatsResults ? enriched.length : '—');
+    safeSet('statActiveStudents', examResultsReady ? enriched.length : '—');
 
     window._leaderboardData = enriched;
     window._leaderboardSort ||= { col: 'bestScore', dir: -1 };
@@ -13359,7 +13583,7 @@ function renderStatsCharts() {
         const counts = bands.map(() => 0);
 
         // Ưu tiên _leaderboardData (bestScore tính từ allResults trong loadStats)
-        const srcData = window._leaderboardData || getAdminRoster();
+        const srcData = window._leaderboardData || allStudents;
         srcData.forEach(s => {
 
             const sc = Math.min(30, Math.max(0, Number(s.bestScore) || 0));
@@ -13414,7 +13638,7 @@ function renderStatsCharts() {
 
         const objMap = {};
 
-        getAdminRoster().forEach(s => { const k = s.object || 'Khác'; objMap[k] = (objMap[k] || 0) + 1; });
+        allStudents.forEach(s => { const k = s.object || 'Khác'; objMap[k] = (objMap[k] || 0) + 1; });
 
         const labels4 = Object.keys(objMap);
 
@@ -13558,19 +13782,26 @@ async function confirmDeleteAllData() {
             .set({ count: 0 }, { merge: true });
 
         allStudents = []; allQuestionSets = []; allResults = [];
-        detailedStatsResults = null;
-        studentDirectoryLoaded = adminSetsReady = resultRosterReady = examResultsReady = false;
-        resultRoster = [];
-        resultSets = null;
 
-        await refreshAdminNow(); showToast('Đã xóa toàn bộ dữ liệu hệ thống!', 'success', 5000);
+        loadDashboard(); showToast('Đã xóa toàn bộ dữ liệu hệ thống!', 'success', 5000);
 
     } catch (e) { showToast('Lỗi: ' + e.message, 'error'); } finally { hideLoading(); }
 
 }
 
 async function syncSystem() {
-    await refreshAdminNow();
+
+    showLoading('Đang đồng bộ dữ liệu...');
+
+    try {
+
+        await Promise.all([loadStudentsFromDB(), loadQuestionSetsFromDB()]);
+        await loadAllResultsFromDB();
+
+        loadDashboard(); showToast('Đồng bộ hệ thống thành công!', 'success');
+
+    } catch (e) { showToast('Lỗi đồng bộ: ' + e.message, 'error'); } finally { hideLoading(); }
+
 }
 
 let adminMaintenanceGate = null;
@@ -13578,7 +13809,6 @@ let maintenanceSaving = false;
 let maintenanceSlow = false;
 
 function loadMaintenanceState() {
-    if (!canAdminRead()) return;
     if (!adminMaintenanceGate) {
         adminMaintenanceGate = LuatgtAccess.watch(db, () => LuatgtAccess.ensureAuth(auth), updateMaintenanceUI);
     }
@@ -13605,7 +13835,7 @@ function updateMaintenanceUI(state) {
 
 async function changeMaintenance(enabled) {
     loadMaintenanceState();
-    if (maintenanceSaving || !adminMaintenanceGate?.current.ready) return;
+    if (maintenanceSaving || !adminMaintenanceGate.current.ready) return;
     maintenanceSaving = true;
     maintenanceSlow = false;
     updateMaintenanceUI(adminMaintenanceGate.current);
@@ -13615,7 +13845,7 @@ async function changeMaintenance(enabled) {
             'Các phiên học viên và khách đang mở sẽ bị kết thúc.', '⚠')) return;
         timer = setTimeout(() => {
             maintenanceSlow = true;
-            if (adminMaintenanceGate) updateMaintenanceUI(adminMaintenanceGate.current);
+            updateMaintenanceUI(adminMaintenanceGate.current);
         }, 4000);
         await LuatgtAccess.setMaintenance(db, enabled);
         showToast(enabled ? 'Đã bật bảo trì' : 'Đã tắt bảo trì', enabled ? 'warning' : 'success');
@@ -13624,8 +13854,7 @@ async function changeMaintenance(enabled) {
     } finally {
         clearTimeout(timer);
         maintenanceSaving = false;
-        if (adminMaintenanceGate) updateMaintenanceUI(adminMaintenanceGate.current);
-        if (adminPane !== 'system') { adminMaintenanceGate?.stop(); adminMaintenanceGate = null; }
+        updateMaintenanceUI(adminMaintenanceGate.current);
     }
 }
 
@@ -14061,7 +14290,8 @@ function canDeleteQuestionReport(report) {
     return report.status === 'resolved' && isQuestionReportRead(report);
 }
 
-function updateQuestionReportsBadge(unread = questionReportsView.records.filter(report => !isQuestionReportRead(report)).length) {
+function updateQuestionReportsBadge() {
+    const unread = questionReportsView.records.filter(report => !isQuestionReportRead(report)).length;
     const badge = document.getElementById('sidebarQuestionReportsBadge');
     badge.textContent = unread ? String(unread) : '';
     badge.hidden = unread === 0;
@@ -14081,13 +14311,8 @@ function refreshQuestionReports() {
     else if (!questionReportsView.loading && !questionReportsView.error) closeQuestionReportReview();
 }
 
-function stopQuestionReports() {
-    questionReportsView.unsubscribe?.();
-    questionReportsView.unsubscribe = null;
-}
-
 function startQuestionReports() {
-    if (questionReportsView.unsubscribe || !canAdminRead() || adminPane !== 'question_reports') return;
+    if (questionReportsView.unsubscribe || !auth.currentUser) return;
     questionReportsView.loading = true;
     questionReportsView.error = '';
     questionReportsView.unsubscribe = db.collection('questionReports').orderBy('createdAt', 'desc')
@@ -14383,271 +14608,34 @@ document.getElementById('adminQuestionReportDialog').addEventListener('close', e
 });
 document.getElementById('questionReportReviewForm').addEventListener('submit', saveQuestionReportReview);
 
-const RESULT_BATCH_SIZE = 50;
-const RESULT_SUMMARY_FIELDS = [
-    'timestamp', 'studentCode', 'studentId', 'code', 'studentName', 'studentUnit',
-    'setCode', 'setName', 'examRoomId', 'examRoomTitle', 'correctCount', 'score', 'totalQuestions',
-    'gradingResult', 'passed', 'lietFailed', 'lietQuestion', 'attemptNumber', 'timeTaken', 'duration'
-];
-let resultRoster = [];
-let resultRosterPromise = null;
-let resultRosterReady = false;
-let resultSets = null;
-let resultQueryVersion = 0;
-let resultState = { key: '', after: null, partial: false, loading: false };
-let detailedStatsResults = null;
-let detailedStatsRequest = null;
-
-function getAdminRoster() {
-    const byCode = new Map();
-    for (const student of [...resultRoster, ...allStudents]) byCode.set(student.code || student.id, student);
-    return [...byCode.values()];
-}
-
-async function readAdminRoster() {
-    if (resultRosterReady) return resultRoster;
-    if (!resultRosterPromise) {
-        resultRosterPromise = LuatgtFirestoreRead.list(auth, 'students', {
-            fields: ['code', 'name', 'unit', 'object', 'status', 'course']
-        }).then(({ records }) => {
-            resultRoster = records.map(student => ({ ...student, code: student.code || student.id }));
-            resultRosterReady = true;
-            return resultRoster;
-        }).finally(() => { resultRosterPromise = null; });
-    }
-    return resultRosterPromise;
-}
-
-function normalizeAdminResults(records) {
-    const directory = studentIndex();
-    return records.map(record => {
-        const time = roomTimestampMillis(record.timestamp);
-        const key = resultStudentCode(record);
-        const student = directory.get(key);
-        return {
-            ...record, timestamp: Number.isFinite(time) ? new Date(time) : null,
-            studentCode: student?.code || key,
-            studentName: student?.name || record.studentName || key || '—',
-            displayUnit: safeText(student?.unit).trim() || safeText(record.studentUnit).trim()
-        };
-    }).sort((a, b) => (b.timestamp?.getTime() ?? -Infinity) - (a.timestamp?.getTime() ?? -Infinity) ||
-        b.id.localeCompare(a.id));
-}
-
-function mergeResultRecords(groups) {
-    return [...new Map(groups.flatMap(group => group.records).map(record => [record.id, record])).values()];
-}
-
-function queryAdminResults(options = {}) {
-    return LuatgtFirestoreRead.list(auth, 'examResults', { ...options, fields: RESULT_SUMMARY_FIELDS });
-}
-
-async function queryStudentResultSummaries(students) {
-    const codes = [...new Set(students.flatMap(student => [student.code, student.id]).filter(Boolean))];
-    const requests = [];
-    // Older records can still use studentId or code.
-    for (let i = 0; i < codes.length; i += 30) {
-        const batch = codes.slice(i, i + 30);
-        for (const field of ['studentCode', 'studentId', 'code']) {
-            requests.push(queryAdminResults({ filters: [[field, batch.length === 1 ? '==' : 'in', batch.length === 1 ? batch[0] : batch]] }));
-        }
-    }
-    return normalizeAdminResults(mergeResultRecords(await Promise.all(requests)));
-}
-
-function dateResultFilters(fromDate, untilDate) {
-    const filters = [];
-    if (Number.isFinite(fromDate)) filters.push(['timestamp', '>=', new Date(fromDate)]);
-    if (Number.isFinite(untilDate)) filters.push(['timestamp', '<', new Date(untilDate)]);
-    return filters;
-}
-
-async function readResultScope(scope, { complete, after } = {}) {
-    if (scope.studentFilter) {
-        const student = studentIndex().get(scope.studentFilter) || { code: scope.studentFilter };
-        return { records: await queryStudentResultSummaries([student]), partial: false };
-    }
-
-    if (scope.search) {
-        await readAdminRoster();
-        const matches = getAdminRoster().filter(student =>
-            [student.code, student.name, student.unit].some(value => roomSearchText(value).includes(scope.search)));
-        if (matches.length) return { records: await queryStudentResultSummaries(matches), partial: false };
-    }
-
-    if (scope.setFilter && !scope.search) {
-        const groups = await Promise.all(['setName', 'setCode'].map(field =>
-            queryAdminResults({ filters: [[field, '==', scope.setFilter]] })));
-        return { records: mergeResultRecords(groups), partial: false };
-    }
-
-    const options = { filters: dateResultFilters(scope.fromDate, scope.untilDate) };
-    if (complete || scope.search || scope.statusFilter) {
-        return { ...(await queryAdminResults(options)), partial: false };
-    }
-
-    const page = await queryAdminResults({
-        ...options, order: [['timestamp', 'DESCENDING'], ['__name__', 'DESCENDING']], limit: RESULT_BATCH_SIZE, after
-    });
-    return { ...page, partial: page.records.length === RESULT_BATCH_SIZE };
-}
-
-async function loadResultList({ complete = false, loadMore = false, force = false } = {}) {
-    if (!canAdminRead() || adminPane !== 'results') return false;
-    const scope = getResultFilters();
-    const key = JSON.stringify(scope);
-    if (resultState.loading && key === resultState.key) {
-        const loaded = await resultState.promise;
-        return loaded && complete && resultState.partial ? loadResultList({ complete: true }) : loaded;
-    }
-    if (!force && !loadMore && key === resultState.key && examResultsReady && (!complete || !resultState.partial)) return true;
-    const previous = resultState;
-    if (loadMore && (!previous.partial || key !== previous.key || !previous.after)) return false;
-    const version = ++resultQueryVersion;
-    const state = { key, scope, loading: true, after: previous.after, partial: previous.partial, promise: null };
-    resultState = state;
-    if (!loadMore) {
-        examResultsReady = false;
-        examResultsError = '';
-        applyResultFilters();
-    }
-    const button = document.getElementById('loadMoreExamResults');
-    button.disabled = true;
-    if (!loadMore) button.hidden = true;
-    state.promise = (async () => {
-        try {
-            const page = await readResultScope(scope, { complete, after: loadMore ? previous.after : undefined });
-            if (version !== resultQueryVersion || adminPane !== 'results' || !canAdminRead()) return false;
-            const records = loadMore ? [...allResults, ...page.records] : page.records;
-            const oldLength = filteredResults.length;
-            allResults = normalizeAdminResults([...new Map(records.map(record => [record.id, record])).values()]);
-            state.after = page.after;
-            state.partial = page.partial;
-            examResultsReady = true;
-            examResultsError = '';
-            fillAdminResultOptions();
-            applyResultFilters(loadMore);
-            if (loadMore && filteredResults.length > oldLength) changeResultPage(Math.floor(oldLength / 5) + 1);
-            return true;
-        } catch (error) {
-            if (version !== resultQueryVersion) return false;
-            examResultsError = 'Lỗi tải kết quả: ' + error.message;
-            applyResultFilters(true);
-            if (loadMore) showToast(examResultsError, 'error');
-            return false;
-        } finally {
-            if (version === resultQueryVersion) {
-                state.loading = false;
-                button.hidden = !state.partial || !examResultsReady;
-                button.disabled = false;
-            }
-        }
-    })();
-    return state.promise;
-}
-
-function fillAdminResultOptions() {
-    const items = (id, label, options) => {
+function loadAllExamResults() {
+    const fillOptions = (id, label, items) => {
         const select = document.getElementById(id);
-        const current = select.value;
+        if (!select) return;
+        const selected = select.value;
         select.replaceChildren(new Option(label, ''));
-        for (const [value, text] of [...options].sort((a, b) => a[1].localeCompare(b[1], 'vi'))) {
-            select.add(new Option(text, value));
-        }
-        if (current && !options.has(current)) select.add(new Option(current, current));
-        select.value = current;
+        for (const [value, title] of items) select.add(new Option(title, value));
+        if (items.some(([value]) => value === selected)) select.value = selected;
     };
-    const sets = new Map();
-    for (const set of resultSets || []) {
-        const title = String(set.name || set.title || set.code || '');
-        if (title) sets.set(title, title);
-    }
-    const learners = new Map(getAdminRoster().map(student =>
-        [student.code, String(student.name || student.code) + ' (' + student.code + ')']));
-    for (const result of allResults) {
-        const name = result.setName || result.setCode;
-        if (name) sets.set(name, name);
-        if (result.studentCode && !learners.has(result.studentCode)) {
-            learners.set(result.studentCode, result.studentName + ' (' + result.studentCode + ')');
-        }
-    }
-    items('resultFilterSet', 'Tất cả đề thi', sets);
-    items('resultFilterByStudent', 'Tất cả học viên', learners);
-}
 
-async function loadAllExamResults(force = false) {
-    if (!canAdminRead() || adminPane !== 'results') return;
-    await Promise.allSettled([
-        loadResultList({ force }),
-        readAdminRoster(),
-        resultSets == null ? LuatgtFirestoreRead.list(auth, 'questionSets', { fields: ['name', 'title', 'code'] })
-            .then(({ records }) => { resultSets = records; }) : null
-    ]);
-    if (canAdminRead() && adminPane === 'results') {
-        allResults = normalizeAdminResults(allResults);
-        fillAdminResultOptions();
-        applyResultFilters(true);
+    if (examResultsReady) {
+        const sets = [...new Set(allResults.map(result => result.setName || result.setCode).filter(Boolean))]
+            .sort((a, b) => String(a).localeCompare(String(b), 'vi'));
+        const names = new Map();
+        for (const result of allResults) if (result.studentCode) names.set(result.studentCode, result.studentName);
+        const students = [...names.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1]), 'vi'));
+        fillOptions('resultFilterSet', 'Tất cả đề thi', sets.map(name => [name, name]));
+        fillOptions('resultFilterByStudent', 'Tất cả học viên', students.map(([code, name]) => [code, `${name} (${code})`]));
     }
+    applyResultFilters(true);
+    renderRtStudentResults();
+    if (!rtAllExamUnsub && !examResultsError) startRealtimeAllExams();
 }
-
-async function readOneAdminResult(resultId) {
-    const doc = await db.collection('examResults').doc(resultId).get({ source: 'server' });
-    if (!doc.exists) throw new Error('Bài thi không còn tồn tại.');
-    return normalizeAdminResults([{ ...doc.data(), id: doc.id }])[0];
-}
-
-async function refreshWatchedStudent() {
-    const code = rtResultStudentCode;
-    if (!code || !rtStudentActive || adminPane !== 'results' || !canAdminRead()) return;
-    const student = studentIndex().get(code);
-    safeSet('rtStudentName', student ? `${student.name} (${code})` : code);
-    try {
-        const { records } = await queryAdminResults({
-            filters: [['studentCode', '==', code]],
-            order: [['timestamp', 'DESCENDING']], limit: 1
-        });
-        if (rtResultStudentCode !== code || !canAdminRead() || adminPane !== 'results') return;
-        const latest = normalizeAdminResults(records)[0];
-        safeSet('rtStudentLatest', latest ? [
-            `Kết quả mới nhất ${latest.correctCount ?? latest.score ?? 0}/${latest.totalQuestions || 0}`,
-            latest.passed === true ? '✓ ĐẠT' : '✗ KHÔNG ĐẠT',
-            formatRoomDateTime(latest.timestamp), latest.setName || latest.setCode || '—'
-        ].join(' · ') : 'Chưa có kết quả nào.');
-    } catch (error) {
-        if (rtResultStudentCode === code) safeSet('rtStudentLatest', 'Chưa tải được lượt mới nhất. ' + error.message);
-    }
-}
-
-async function loadDetailedStats() {
-    if (!canAdminRead() || adminPane !== 'stats') return;
-    if (detailedStatsRequest) return detailedStatsRequest;
-    const button = document.getElementById('loadDetailedStats');
-    button.disabled = true;
-    const days = Number(document.getElementById('detailedStatsDays').value);
-    const today = roomDayMillis(roomDateTimeInputValue(Date.now()).slice(0, 10));
-    const filters = days ? dateResultFilters(today - (days - 1) * EXAM_DAY_MS, today + EXAM_DAY_MS) : [];
-    safeSet('detailedStatsStatus', 'Đang tải thống kê…');
-    detailedStatsRequest = Promise.all([queryAdminResults({ filters }), readAdminRoster()]);
-    try {
-        const [{ records }] = await detailedStatsRequest;
-        if (!canAdminRead() || adminPane !== 'stats') return;
-        detailedStatsResults = normalizeAdminResults(records);
-        loadStats();
-        safeSet('detailedStatsStatus', (days ? days + ' ngày gần nhất' : 'Toàn bộ thời gian') + ' · ' + records.length + ' lượt');
-    } catch (error) {
-        safeSet('detailedStatsStatus', 'Chưa tải được thống kê. ' + error.message);
-    } finally {
-        detailedStatsRequest = null;
-        button.disabled = false;
-    }
-}
-
 
 // Export exam results to Excel
 
-async function exportResults() {
+function exportResults() {
 
-    if (!await loadResultList({ complete: true })) return;
     applyResultFilters(true);
     if (!filteredResults.length) return showToast('Không có kết quả phù hợp để xuất!', 'warning');
 
@@ -14819,7 +14807,7 @@ function importSystemBackup() {
 
             showToast(`Nhập backup thành công! ${backup.students?.length||0} HV, ${backup.questionSets?.length||0} đề thi.`, 'success', 5000);
 
-            await runAdminPoll(false, true);
+            await loadStudentsFromDB(); await loadQuestionSetsFromDB(); loadStudents(); loadDashboard();
 
         } catch (e2) { showToast('Lỗi nhập backup: ' + e2.message, 'error'); }
 
@@ -14849,10 +14837,12 @@ async function confirmResetSystem() {
 
 // Refresh online detail page
 
-async function refreshOnlineDetail() {
-    await refreshPresenceSnapshot();
-    if (presenceError) showToast(presenceError, 'error');
-    else showToast('Đã cập nhật danh sách online.', 'success', 1500);
+function refreshOnlineDetail() {
+
+    renderOnlineDetailPage();
+
+    showToast('Đã làm mới danh sách online!', 'success', 1500);
+
 }
 
 function bindGlobalEvents() {
@@ -14887,313 +14877,55 @@ function bindGlobalEvents() {
 
 }
 
-const ADMIN_POLL_MINUTES = [2, 5, 10, 15];
-const ADMIN_POLL_DEFAULT = 5;
-let adminPollTimer = null;
-let activeAdminPoll = null;
-let adminReady = false;
-let adminPageAway = false;
-let adminPane = 'dashboard';
-let adminTodayLoaded = null;
-let adminHistoryCounts = null;
-let adminOverviewDay = null;
-let adminPresenceRequest = null;
-let adminPresenceLoadedRoom = null;
+async function initializeSystem() {
 
-function canAdminRead() {
-    return adminReady && !adminPageAway && !document.hidden && Boolean(auth.currentUser);
-}
+    showLoading('Đang tải dữ liệu...');
 
-function adminPollSettingKey() {
-    return 'luatgt.adminRefreshMinutes.' + auth.currentUser.uid;
-}
-
-function changeAdminPollInterval() {
-    if (!auth.currentUser) return;
-    const minutes = Number(document.getElementById('adminPollMinutes').value);
-    if (!ADMIN_POLL_MINUTES.includes(minutes)) return;
-    try { localStorage.setItem(adminPollSettingKey(), String(minutes)); } catch (_) {}
-    scheduleAdminPoll();
-}
-
-function scheduleAdminPoll() {
-    clearTimeout(adminPollTimer);
-    if (!canAdminRead()) return;
-    const minutes = Number(document.getElementById('adminPollMinutes').value) || ADMIN_POLL_DEFAULT;
-    adminPollTimer = setTimeout(() => {
-        runAdminPoll();
-        checkScheduledNotifications();
-    }, minutes * 60000);
-}
-
-async function readAdminOverview(signal, fullRefresh) {
-    const today = roomDayMillis(roomDateTimeInputValue(Date.now()).slice(0, 10));
-    if (adminOverviewDay !== today) {
-        adminOverviewDay = today;
-        adminTodayLoaded = null;
-        for (const id of ['todayExams', 'todayPass', 'todayFail', 'avgScoreD', 'bestTodayD']) safeSet(id, '—');
-        safeSet('activityCount', '');
-        safeSet('liveFeed', 'Bấm Tải chi tiết hôm nay để xem bài thi.');
-        document.getElementById('activityTableBody').replaceChildren();
-    }
-    const first = today - 6 * EXAM_DAY_MS;
-    const counts = (collection, filters) => LuatgtFirestoreRead.count(auth, collection, { filters, signal });
-    const at = (field, value) => [[field, '>=', new Date(value)]];
-    const now = Date.now();
-    const dayFilters = start => [
-        ['timestamp', '>=', new Date(start)], ['timestamp', '<', new Date(start + EXAM_DAY_MS)]
-    ];
-    const refreshHistory = fullRefresh || adminHistoryCounts?.day !== today;
-    const history = refreshHistory
-        ? LuatgtFirestoreRead.countSnapshot(auth, 'examResults', { signal })
-        : Promise.resolve(null);
-    // Read exam counts at one server snapshot when establishing a new baseline.
-    const examCount = filters => history.then(snapshot =>
-        LuatgtFirestoreRead.count(auth, 'examResults', { filters, signal, readTime: snapshot?.readTime }));
-    const expressions = [
-        ['maintenance', LuatgtFirestoreRead.getDocument(auth, 'systemConfig', 'maintenance', { signal })],
-        ['totalStudents', counts('students')],
-        ['lockedStudentsD', counts('students', [['status', '==', 'locked']])],
-        ['totalSets', counts('questionSets', [['status', '==', 'active']])],
-        ['day6', examCount(dayFilters(today))],
-        ['todayPass', examCount([['passed', '==', true], ...dayFilters(today)])],
-        ['practiceOnline', counts('presence', at('practiceOnlineAt', now - PRACTICE_STALE_MS))],
-        ['practiceExam', counts('presence', at('practiceExamAt', now - PRACTICE_STALE_MS))],
-        ['roomOnline', counts('presence', at('roomOnlineAt', now - PRESENCE_STALE_MS))],
-        ['roomExam', counts('presence', at('roomExamAt', now - PRESENCE_STALE_MS))],
-        ['reports', counts('questionReports')],
-        ['reportsRead', counts('questionReports', at('readAt', 0))]
-    ];
-    if (refreshHistory) expressions.push(
-        ['totalExamsD', history.then(snapshot => snapshot.value)],
-        ['passed', examCount([['passed', '==', true]])],
-        ...Array.from({ length: 6 }, (_, index) =>
-            ['day' + index, examCount(dayFilters(first + index * EXAM_DAY_MS))])
-    );
-    const results = await Promise.allSettled(expressions.map(([, request]) => request));
-    if (signal.aborted || !canAdminRead()) return false;
-    const data = {};
-    const failed = [];
-    results.forEach((result, index) => {
-        const [key] = expressions[index];
-        if (result.status === 'fulfilled') data[key] = result.value;
-        else failed.push([key, result.reason]);
-    });
-    if (Object.hasOwn(data, 'maintenance')) {
-        document.getElementById('maintenanceBanner').classList.toggle('show', data.maintenance?.enabled === true);
-    }
-    const has = (...keys) => keys.every(key => Number.isFinite(data[key]));
-    if (refreshHistory && has('totalExamsD', 'day6')) {
-        adminHistoryCounts = {
-            day: today,
-            totalBefore: data.totalExamsD - data.day6,
-            passBefore: has('passed', 'todayPass') ? data.passed - data.todayPass : null,
-            totalPassed: data.passed,
-            days: Array.from({ length: 6 }, (_, index) => data['day' + index] ?? null)
-        };
-    } else if (refreshHistory) {
-        adminHistoryCounts = null;
-    } else {
-        const base = adminHistoryCounts;
-        base.days.forEach((value, index) => { data['day' + index] = value; });
-        if (has('day6')) data.totalExamsD = base.totalBefore + data.day6;
-        if (base.passBefore != null && has('todayPass')) data.passed = base.passBefore + data.todayPass;
-        else if (has('day6')) data.passed = base.totalPassed;
-    }
-    for (const id of ['totalStudents', 'lockedStudentsD', 'totalSets', 'totalExamsD']) {
-        if (has(id)) safeSet(id, data[id]);
-    }
-    if (has('totalStudents', 'lockedStudentsD')) safeSet('activeStudents', data.totalStudents - data.lockedStudentsD);
-    if (has('lockedStudentsD')) safeSet('warningCount', data.lockedStudentsD);
-    if (has('day6')) safeSet('todayExams', data.day6);
-    if (has('todayPass')) safeSet('todayPass', data.todayPass);
-    if (has('day6', 'todayPass')) safeSet('todayFail', Math.max(0, data.day6 - data.todayPass));
-    if (has('passed', 'totalExamsD')) {
-        safeSet('passRateD', data.totalExamsD ? Math.round(data.passed * 100 / data.totalExamsD) + '%' : '—');
-        dashboardPassFail = { pass: data.passed, fail: Math.max(0, data.totalExamsD - data.passed) };
-    }
-    const online = has('practiceOnline', 'roomOnline') ? data.practiceOnline + data.roomOnline : null;
-    const examing = has('practiceExam', 'roomExam') ? data.practiceExam + data.roomExam : null;
-    if (online != null) {
-        safeSet('onlineCount', online);
-        document.getElementById('onlineLiveBadge').style.display = online ? 'inline-block' : 'none';
-    }
-    if (examing != null) {
-        safeSet('examingCount', examing);
-        const sidebarBadge = document.getElementById('sidebarOnlineBadge');
-        sidebarBadge.textContent = examing;
-        sidebarBadge.style.display = examing ? 'inline-block' : 'none';
-    }
-    if (online != null && examing != null) safeSet('browsingCount', Math.max(0, online - examing));
-    if (has('reports', 'reportsRead') && adminPane !== 'question_reports') {
-        updateQuestionReportsBadge(Math.max(0, data.reports - data.reportsRead));
-    }
-    const previousDays = new Map(dashboardExamSeries.map(entry => [entry.label, entry.value]));
-    dashboardExamSeries = Array.from({ length: 7 }, (_, index) => {
-        const day = roomDateTimeInputValue(first + index * EXAM_DAY_MS).slice(0, 10);
-        const label = day.slice(8, 10) + '/' + day.slice(5, 7);
-        return { label, value: data['day' + index] ?? previousDays.get(label) ?? null };
-    });
-    if (adminPane === 'dashboard') renderDashboardCharts();
-
-    const onlyMissingIndex = failed.length === 1 &&
-        failed[0][0] === 'todayPass' && failed[0][1]?.code === 'failed-precondition';
-    if (!failed.length || onlyMissingIndex) updateLastUpdateTime();
-    const quotaLimited = failed.some(([, error]) => ['resource-exhausted', 'quota-exceeded']
-        .includes(String(error?.code || '').split('/').at(-1)));
-    if (quotaLimited) {
-        safeSet('adminPollStatus', 'Firestore đang giới hạn lượt đọc. Số đã có được giữ để đối chiếu.');
-    } else if (onlyMissingIndex) {
-        safeSet('adminPollStatus', 'Các chỉ số đã cập nhật. Tạo chỉ mục để xem tự động số lượt đạt hôm nay.');
-        console.warn('Chỉ mục lượt đạt hôm nay:', failed[0][1].message);
-    } else if (failed.length) {
-        safeSet('adminPollStatus', 'Một số chỉ số chưa cập nhật được. Bấm Cập nhật ngay để thử lại.');
-    } else {
-        safeSet('adminPollStatus', 'Đã lấy số liệu mới.');
-    }
-    return !failed.length || onlyMissingIndex;
-}
-
-async function loadDashboardToday() {
-    if (!canAdminRead() || adminPane !== 'dashboard') return;
-    const button = document.getElementById('loadDashboardToday');
-    if (button.disabled) return;
-    button.disabled = true;
     try {
-        const start = roomDayMillis(roomDateTimeInputValue(Date.now()).slice(0, 10));
-        const { records } = await LuatgtFirestoreRead.list(auth, 'examResults', {
-            fields: RESULT_SUMMARY_FIELDS,
-            filters: [['timestamp', '>=', new Date(start)], ['timestamp', '<', new Date(start + EXAM_DAY_MS)]],
-            order: [['timestamp', 'DESCENDING']]
-        });
-        if (!canAdminRead() || adminPane !== 'dashboard') return;
-        const results = normalizeAdminResults(records);
-        const scores = results.map(getDashboardExamPoints).filter(Number.isFinite);
-        const passed = results.filter(result => result.passed === true).length;
-        safeSet('todayExams', results.length);
-        safeSet('todayPass', passed);
-        safeSet('todayFail', results.length - passed);
-        safeSet('avgScoreD', scores.length ? formatExamPoints(scores.reduce((a, b) => a + b, 0) / scores.length) : '—');
-        safeSet('bestTodayD', scores.length ? formatExamPoints(scores.reduce((a, b) => Math.max(a, b), 0)) : '—');
-        renderActivityTable(results);
-        liveFeedItems = results.slice(0, 20).map(result => ({
-            type: result.passed === true ? 'pass' : 'fail',
-            name: result.studentName,
-            time: examClockFormatter.format(result.timestamp),
-            text: `${result.setName || result.setCode || '—'} · ${result.correctCount ?? result.score ?? 0}/${result.totalQuestions || 0}`
-        }));
-        renderLiveFeed();
-        adminTodayLoaded = start;
-    } catch (error) {
-        showToast('Chưa tải được bài thi hôm nay: ' + error.message, 'error');
+
+        startQuestionReports();
+        startRealtimeAllExams();
+        await Promise.all([
+            loadStudentsFromDB(),
+            loadQuestionSetsFromDB(),
+            loadNotificationsFromDB()
+        ]);
+
+        startPresenceListener();
+        startRealtimeDashboard();
+        refreshExamResultViews();
+        loadDashboard();
+        loadStudents();
+        loadCourseFilter();
+        loadQuestionSets();
+        checkScheduledNotifications();
+
+        showToast('Kết nối thành công! Dữ liệu cập nhật theo thời gian thực.', 'success', 3000);
+
+        // ── Bước D: Background sync nhẹ mỗi 60s ─────────────────────
+        setInterval(() => {
+            refreshTodayExams();
+            buildDashboardSeriesFromResults();
+            if (document.getElementById('dashboard')?.classList.contains('active')) {
+                destroyCharts(); renderDashboardCharts();
+            }
+            safeSet('totalSets', allQuestionSets.filter(s => s.status === 'active').length);
+            checkScheduledNotifications();
+        }, 60000);
+
+    } catch (e) {
+
+        console.error(e);
+
+        showToast('Lỗi kết nối Firebase: ' + e.message, 'error', 8000);
+
     } finally {
-        button.disabled = false;
+
+        hideLoading();
+
     }
+
 }
-
-function refreshAdminPane(manual) {
-    if (_invigRoomId) return reloadInvigilateData();
-    if (adminPane === 'online_detail') return refreshPresenceSnapshot();
-    if (adminPane === 'exam_rooms') {
-        return document.getElementById('roomTabPanel_results').style.display === ''
-            ? onSessionRoomChange() : loadExamRooms();
-    }
-    if (adminPane === 'results' && rtStudentActive) refreshWatchedStudent();
-    if (!manual) return;
-    switch (adminPane) {
-        case 'dashboard': if (adminTodayLoaded) return loadDashboardToday(); break;
-        case 'results': return loadAllExamResults(true);
-        case 'students': return openAdminStudents(true);
-        case 'question_sets': return openAdminQuestionSets(true);
-        case 'question_reports': return reloadQuestionReports();
-        case 'study_materials': return openAdminStudyMaterials();
-        case 'notifications': return loadNotificationsFromDB();
-        case 'stats': return loadDetailedStats();
-        case 'system': return loadMaintenanceState();
-    }
-}
-
-function runAdminPoll(manual = false, fullRefresh = manual) {
-    if (!canAdminRead()) return;
-    if (activeAdminPoll && !manual && !fullRefresh) return activeAdminPoll.promise;
-
-    clearTimeout(adminPollTimer);
-    activeAdminPoll?.controller.abort();
-    const poll = { controller: new AbortController(), promise: null };
-    activeAdminPoll = poll;
-    document.getElementById('refreshAdminNow').disabled = false;
-    safeSet('adminPollStatus', manual ? 'Đang lấy số liệu trực tiếp từ Firestore…' : 'Đang tự cập nhật…');
-
-    const { signal } = poll.controller;
-    poll.promise = LuatgtAccess.withDeadline(
-        readAdminOverview(signal, fullRefresh), 18000,
-        'Máy chủ phản hồi chậm. Bấm Cập nhật ngay để thử lại.'
-    ).then(ok => {
-        if (activeAdminPoll !== poll || signal.aborted || !canAdminRead()) return false;
-        // A detail panel refresh has its own loading state and does not block the overview button.
-        Promise.resolve().then(() => {
-            if (!signal.aborted && canAdminRead()) return refreshAdminPane(manual);
-        }).catch(error => console.warn('Cập nhật chi tiết:', error.message));
-        return ok;
-    }).catch(error => {
-        poll.controller.abort();
-        if (activeAdminPoll === poll && canAdminRead()) safeSet('adminPollStatus', LuatgtAccess.message(error));
-        return false;
-    }).finally(() => {
-        if (activeAdminPoll !== poll) return;
-        activeAdminPoll = null;
-        scheduleAdminPoll();
-    });
-    return poll.promise;
-}
-
-function refreshAdminNow() { return runAdminPoll(true); }
-
-function suspendAdminReads() {
-    clearTimeout(adminPollTimer);
-    const previous = activeAdminPoll;
-    activeAdminPoll = null;
-    previous?.controller.abort();
-    stopQuestionReports();
-    adminMaintenanceGate?.stop();
-    adminMaintenanceGate = null;
-    clearTimeout(_roomStatusTimer);
-    clearInterval(presencePulse);
-    presencePulse = null;
-    adminPresenceRequest = null;
-    _invigRequest = null;
-}
-
-function resumeAdminReads() {
-    if (!canAdminRead()) return;
-    if (adminPane === 'question_reports') startQuestionReports();
-    if (adminPane === 'system') loadMaintenanceState();
-    if (adminPane === 'online_detail') startMonitorClock();
-    runAdminPoll();
-}
-
-function initializeSystem() {
-    adminReady = true;
-    let stored;
-    try { stored = Number(localStorage.getItem(adminPollSettingKey())); } catch (_) {}
-    document.getElementById('adminPollMinutes').value = ADMIN_POLL_MINUTES.includes(stored) ? stored : ADMIN_POLL_DEFAULT;
-    document.addEventListener('visibilitychange', () => {
-        if (document.hidden) suspendAdminReads();
-        else resumeAdminReads();
-    });
-    window.addEventListener('pagehide', () => {
-        adminPageAway = true;
-        suspendAdminReads();
-    });
-    window.addEventListener('pageshow', () => {
-        if (!adminPageAway) return;
-        adminPageAway = false;
-        resumeAdminReads();
-    });
-    hideLoading();
-    runAdminPoll(false, true);
-}
-
 
 window.onload = async function () {
 
@@ -15222,6 +14954,8 @@ window.onload = async function () {
         return;
 
     }
+
+    loadMaintenanceState();
 
     // ── Bước 3+4 song song: UI render + Auth+Firebase đồng thời ──
     // UI không cần đợi Firebase → render ngay từ localStorage
@@ -15254,7 +14988,7 @@ window.onload = async function () {
 
     // ── Khởi tạo hệ thống (auth đã xong ở Bước 1) ────────────────
 
-    initializeSystem();
+    await initializeSystem();
 
     // ── Bước 5: Lắng nghe auth state — auto-logout nếu hết phiên ─
 
@@ -15263,8 +14997,7 @@ window.onload = async function () {
         if (!user) {
 
             showToast('⚠ Phiên đăng nhập đã kết thúc. Đang chuyển hướng...', 'warning', 2500);
-            adminReady = false;
-            suspendAdminReads();
+            stopQuestionReports();
 
             setTimeout(() => { location.href = 'index.html'; }, 2500);
 
@@ -15281,7 +15014,7 @@ function liveExamTimeRemaining(presence, now = Date.now()) {
     return Math.max(0, Math.ceil(Number(presence.timeRemaining) - (now - presence.lastMs) / 1000));
 }
 
-function renderLiveMonitorTable(index = adminPresenceLoadedRoom == null ? getPresenceIndex() : new Map()) {
+function renderLiveMonitorTable(index = getPresenceIndex()) {
     const tb = document.getElementById('lmTableBody');
     if (!tb) return;
     const now = Date.now();
@@ -15342,7 +15075,7 @@ function renderLiveMonitorTable(index = adminPresenceLoadedRoom == null ? getPre
     const times = merged.filter(entry => entry.isExaming && entry.timeRemaining !== null).map(entry => entry.timeRemaining);
     const avgTime = times.length ? Math.round(times.reduce((sum, time) => sum + time, 0) / times.length) : null;
 
-    const ready = presenceLastUpdate !== null && adminPresenceLoadedRoom == null && !presenceError;
+    const ready = presenceLastUpdate !== null && !presenceError;
     safeSet('lmTotalOnline', ready ? merged.length : '—');
     safeSet('lmExaming', ready ? examingCount : '—');
     safeSet('lmBrowsing', ready ? browsingCount : '—');
@@ -15355,7 +15088,7 @@ function renderLiveMonitorTable(index = adminPresenceLoadedRoom == null ? getPre
     safeSet('lmExamCount',   examingCount);
 
     liveExamTimers = list.filter(entry => entry.isExaming && entry.timeRemaining !== null);
-    safeSet('lmLastUpdate', presenceError || (ready ? examClockFormatter.format(presenceLastUpdate) : 'Đang tải…'));
+    safeSet('lmLastUpdate', presenceError || (presenceLastUpdate === null ? 'Đang tải…' : examClockFormatter.format(presenceLastUpdate)));
 
     // Empty state
 
@@ -15482,7 +15215,8 @@ function renderLiveMonitorTable(index = adminPresenceLoadedRoom == null ? getPre
 function filterLiveMonitor() { renderLiveMonitorTable(); }
 
 function refreshLiveMonitor() {
-    return refreshOnlineDetail();
+    if (!presenceUnsub) startPresenceListener();
+    updateOnlineUI();
 }
 
  
@@ -15563,13 +15297,12 @@ const SESSION_PAGE_SIZE = 20;
 async function loadSessionResults() {
     const select = document.getElementById('sessionRoomSelect');
     const wrap = document.getElementById('sessionResultsWrap');
-    if (!select || !canAdminRead() || adminPane !== 'exam_rooms') return;
+    if (!select) return;
     if (wrap) wrap.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-muted);">⏳ Đang tải danh sách phòng thi...</div>';
 
     try {
         // Tải tất cả phòng thi (cả đã đóng)
-        const snap = await db.collection('examRooms').get({ source: 'server' });
-        if (!canAdminRead() || adminPane !== 'exam_rooms') return;
+        const snap = await db.collection('examRooms').get();
         const prev = select.value;
         select.innerHTML = '<option value="">-- Chọn buổi thi --</option>';
         const rooms = [];
@@ -15588,7 +15321,6 @@ async function loadSessionResults() {
             select.appendChild(opt);
         });
         if (prev) select.value = prev;
-        if (select.value) return onSessionRoomChange();
 
         if (wrap) wrap.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-muted);">👆 Chọn một buổi thi ở trên để xem kết quả</div>';
     } catch(e) {
@@ -15602,7 +15334,6 @@ async function onSessionRoomChange() {
     const summaryBox = document.getElementById('sessionSummaryBox');
     const wrap = document.getElementById('sessionResultsWrap');
 
-    if (!canAdminRead() || adminPane !== 'exam_rooms') return;
     if (!roomId) {
         if (summaryBox) summaryBox.style.display = 'none';
         if (wrap) wrap.innerHTML = '<div style="text-align:center;padding:50px;color:var(--text-muted);">👆 Hãy chọn một buổi thi để xem kết quả</div>';
@@ -15614,21 +15345,20 @@ async function onSessionRoomChange() {
 
     try {
         // Lấy thông tin phòng thi
-        const roomDoc = await db.collection('examRooms').doc(roomId).get({ source: 'server' });
-        if (!canAdminRead() || adminPane !== 'exam_rooms' || select.value !== roomId) return;
+        const roomDoc = await db.collection('examRooms').doc(roomId).get();
         const roomData = roomDoc.exists ? roomDoc.data() : {};
         const titleEl = document.getElementById('sessionSummaryTitle');
         if (titleEl) titleEl.textContent = `📊 Tổng quan buổi thi — ${roomData.title || roomId}`;
 
         // Lấy danh sách đăng ký
-        const regSnap = await db.collection('examRooms').doc(roomId).collection('registrations').get({ source: 'server' });
+        const regSnap = await db.collection('examRooms').doc(roomId).collection('registrations').get();
         const regStudents = {};
         regSnap.forEach(d => { regStudents[d.id] = d.data(); });
         const totalReg = regSnap.size;
 
-        if (!canAdminRead() || adminPane !== 'exam_rooms' || select.value !== roomId) return;
-        const { records: roomResults } = await queryAdminResults({ filters: [['examRoomId', '==', roomId]] });
-        if (!canAdminRead() || adminPane !== 'exam_rooms' || select.value !== roomId) return;
+        const roomResults = examResultsReady ? allResults.filter(result => result.examRoomId === roomId)
+            : (await db.collection('examResults').where('examRoomId', '==', roomId).get()).docs.map(doc => doc.data());
+        if (select.value !== roomId) return;
         const submittedMap = new Map();
         const directory = studentIndex();
         roomResults.forEach(result => {
@@ -15827,8 +15557,7 @@ function exportSessionResultsExcel() {
 // GIÁM THỊ PHÒNG THI — INVIGILATE
 // =====================================================================
 let _invigRoomId = null, _invigRoomData = null;
-let _invigClockInterval = null, _invigRequest = null;
-let _invigResultsReady = false, _invigLastUpdate = null;
+let _invigUnsubRoom = null, _invigUnsubReg = null, _invigClockInterval = null;
 let _invigRoomError = '', _invigRegError = '', _invigRegReady = false;
 let _invigRegistrations = new Map(), _invigResultsMap = new Map();
 let _invigAllStudents = [], _invigFilteredStudents = [];
@@ -15843,80 +15572,57 @@ const invigStatus = {
     registered: ['Chưa vào', '#e9ecef', '#495057']
 };
 
-function enterRoomInvigilate(roomId) {
+function enterRoomInvigilate(roomId, preserveFilters = false) {
     closeRoomInvigilate();
     const modal = document.getElementById('invigModal');
-    if (!modal || !canAdminRead()) return;
+    if (!modal) return;
     _invigRoomId = roomId;
     _invigRoomData = _allRooms.find(room => room.id === roomId) || null;
     _invigRoomError = '';
     _invigRegError = '';
     _invigRegReady = false;
-    _invigResultsReady = false;
-    _invigLastUpdate = null;
     _invigRegistrations.clear();
     _invigResultsMap.clear();
-    adminPresenceLoadedRoom = null;
-    presenceMap.clear();
-    presenceLastUpdate = null;
-    presenceError = '';
-    document.getElementById('invigSearch').value = '';
-    document.getElementById('invigStatusFilter').value = '';
+    if (!preserveFilters) {
+        document.getElementById('invigSearch').value = '';
+        document.getElementById('invigStatusFilter').value = '';
+    }
+
     modal.style.display = 'block';
     document.body.style.overflow = 'hidden';
-    renderInvigilateHeader();
-    _buildInvigilateStudents(new Map());
-    reloadInvigilateData();
-    _invigClockInterval = setInterval(tickInvigClock, 1000);
-}
-
-async function reloadInvigilateData() {
-    const roomId = _invigRoomId;
-    if (!roomId || !canAdminRead() || adminPane !== 'exam_rooms') return;
-    if (_invigRequest?.roomId === roomId) return _invigRequest.promise;
-    const request = { roomId, promise: null };
-    _invigRequest = request;
+    if (!presenceUnsub) startPresenceListener();
+    if (!rtAllExamUnsub) startRealtimeAllExams();
     const ref = db.collection('examRooms').doc(roomId);
-    request.promise = (async () => {
-        try {
-            const [room, registrations, results] = await Promise.all([
-                ref.get({ source: 'server' }),
-                ref.collection('registrations').get({ source: 'server' }),
-                queryAdminResults({ filters: [['examRoomId', '==', roomId]] }),
-                refreshPresenceSnapshot(roomId)
-            ]);
-            if (!canAdminRead() || _invigRequest !== request || _invigRoomId !== roomId) return;
-            _invigRoomData = room.exists ? { ...room.data(), id: roomId } : null;
-            _invigRoomError = room.exists ? '' : 'Phòng thi không còn tồn tại.';
-            _invigRegistrations = new Map(registrations.docs.map(doc => [doc.id, doc.data()]));
-            _invigRegReady = true;
-            _invigRegError = '';
-            _invigResultsMap.clear();
-            for (const result of normalizeAdminResults(results.records)) {
-                if (result.studentCode && !_invigResultsMap.has(result.studentCode)) _invigResultsMap.set(result.studentCode, result);
-            }
-            _invigResultsReady = true;
-            _invigLastUpdate = Date.now();
-        } catch (error) {
-            if (_invigRequest !== request) return;
-            _invigRegError = 'Chưa tải được dữ liệu phòng thi: ' + error.message;
-        } finally {
-            if (_invigRequest === request) {
-                _invigRequest = null;
-                if (_invigRoomId !== roomId) return;
-                renderInvigilateHeader();
-                _buildInvigilateStudents();
-            }
-        }
-    })();
-    return request.promise;
+    _invigUnsubRoom = ref.onSnapshot({ includeMetadataChanges: true }, snapshot => {
+        if (_invigRoomId !== roomId || snapshot.metadata?.fromCache) return;
+        _invigRoomData = snapshot.exists ? { ...snapshot.data(), id: snapshot.id } : null;
+        _invigRoomError = snapshot.exists ? '' : 'Phòng thi không còn tồn tại.';
+        renderInvigilateHeader();
+    }, error => {
+        _invigRoomError = 'Lỗi tải phòng thi: ' + error.message;
+        renderInvigilateHeader();
+    });
+    _invigUnsubReg = ref.collection('registrations').onSnapshot({ includeMetadataChanges: true }, snapshot => {
+        if (_invigRoomId !== roomId || snapshot.metadata?.fromCache) return;
+        _invigRegistrations = new Map(snapshot.docs.map(doc => [doc.id, doc.data()]));
+        _invigRegReady = true;
+        _invigRegError = '';
+        _buildInvigilateStudents();
+    }, error => {
+        _invigRegError = 'Lỗi tải đăng ký: ' + error.message;
+        _buildInvigilateStudents();
+    });
+
+    renderInvigilateHeader();
+    refreshInvigilateResults();
+    _invigClockInterval = setInterval(tickInvigClock, 1000);
 }
 
 function renderInvigilateHeader() {
     const room = _invigRoomData;
     safeSet('invigRoomTitle', room?.title || 'Phòng thi');
     safeSet('invigRoomInfo', _invigRoomError || (room
-        ? `${room.setName || room.setCode || '—'} · ${formatRoomDateTime(roomOpeningTime(room))} → ${formatRoomDateTime(room.endAt)}${_invigLastUpdate ? ' · Cập nhật ' + examClockFormatter.format(_invigLastUpdate) : ''}`
+        ? `${room.setName || room.setCode || '—'} · ${formatRoomDateTime(roomOpeningTime(room))} → ${formatRoomDateTime(room.endAt)}`
         : 'Đang tải thông tin phòng…'));
     tickInvigClock();
 }
@@ -15941,7 +15647,19 @@ function tickInvigClock() {
     }
 }
 
-function _buildInvigilateStudents(index = adminPresenceLoadedRoom === _invigRoomId ? getPresenceIndex() : new Map()) {
+function refreshInvigilateResults() {
+    _invigResultsMap.clear();
+    if (examResultsReady) {
+        for (const result of allResults) {
+            if (result.examRoomId === _invigRoomId && result.studentCode && !_invigResultsMap.has(result.studentCode)) {
+                _invigResultsMap.set(result.studentCode, result);
+            }
+        }
+    }
+    _buildInvigilateStudents();
+}
+
+function _buildInvigilateStudents(index = getPresenceIndex()) {
     if (!_invigRoomId) return;
     const directory = studentIndex();
     const registrations = new Map([..._invigRegistrations.entries()].map(([key, reg]) => {
@@ -15989,7 +15707,7 @@ function _buildInvigilateStudents(index = adminPresenceLoadedRoom === _invigRoom
     _invigAllStudents.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) ||
         String(a.name).localeCompare(String(b.name), 'vi'));
     safeSet('invigLastUpdate', _invigRegError || examResultsError || presenceError ||
-        (!_invigRegReady || !_invigResultsReady ? 'Đang tải…' :
+        (!_invigRegReady || !examResultsReady ? 'Đang tải…' :
             presenceLastUpdate === null ? 'Đang kết nối giám sát…' : examClockFormatter.format(presenceLastUpdate)));
     _updateInvigilateStats();
     filterInvigilate();
@@ -16002,8 +15720,8 @@ function _updateInvigilateStats() {
         all.filter(row => PRESENCE_WAITING.has(row.status)).length : '—');
     safeSet('invigStatDoing', presenceLastUpdate !== null && !presenceError ?
         all.filter(row => row.status === 'doing').length : '—');
-    safeSet('invigStatSubmitted', _invigResultsReady ? all.filter(row => row.status === 'submitted').length : '—');
-    safeSet('invigStatAbsent', _invigRegReady && _invigResultsReady && presenceLastUpdate !== null && !presenceError ?
+    safeSet('invigStatSubmitted', examResultsReady ? all.filter(row => row.status === 'submitted').length : '—');
+    safeSet('invigStatAbsent', _invigRegReady && examResultsReady && presenceLastUpdate !== null && !presenceError ?
         all.filter(row => row.registered && row.status === 'registered').length : '—');
 }
 
@@ -16021,7 +15739,7 @@ function _renderInvigilateTable() {
     const students = _invigFilteredStudents;
     if (!students.length) {
         const message = _invigRoomError || _invigRegError || examResultsError ||
-            (!_invigRegReady || !_invigResultsReady ? 'Đang tải dữ liệu phòng thi…'
+            (!_invigRegReady || !examResultsReady ? 'Đang tải dữ liệu phòng thi…'
                 : _invigAllStudents.length ? 'Không tìm thấy học viên phù hợp.' : 'Chưa có học viên đăng ký hoặc nộp bài.');
         tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:48px;color:var(--text-muted);">${escapeHtml(message)}</td></tr>`;
         return;
@@ -16055,18 +15773,18 @@ function _renderInvigilateTable() {
 }
 
 function closeRoomInvigilate() {
-    if (!_invigRoomId) return;
     _invigRoomId = null;
-    _invigRequest = null;
+    if (_invigUnsubRoom) _invigUnsubRoom();
+    if (_invigUnsubReg) _invigUnsubReg();
     clearInterval(_invigClockInterval);
-    _invigClockInterval = null;
+    _invigUnsubRoom = _invigUnsubReg = _invigClockInterval = null;
     const modal = document.getElementById('invigModal');
     if (modal) modal.style.display = 'none';
     document.body.style.overflow = '';
 }
 
 function refreshInvigilate() {
-    return reloadInvigilateData();
+    if (_invigRoomId) enterRoomInvigilate(_invigRoomId, true);
 }
 
 function exportInvigilateExcel() {
