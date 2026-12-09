@@ -2,6 +2,15 @@ name: Công bố ngân hàng ôn luyện
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_mode:
+        description: 'export: lấy dữ liệu Firestore · reuse: triển khai bằng JSON đang công bố'
+        type: choice
+        required: true
+        default: export
+        options:
+          - export
+          - reuse
   repository_dispatch:
     types: [luatgt-practice-updated]
   push:
@@ -34,12 +43,13 @@ jobs:
           rm -rf _site/.github
       - name: Cài công cụ xuất ngân hàng
         id: export_tools
-        continue-on-error: ${{ github.event_name == 'push' }}
+        if: inputs.publish_mode != 'reuse'
+        continue-on-error: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
         run: npm install --prefix "$RUNNER_TEMP/luatgt-export" --no-save --no-package-lock firebase-admin@13
       - name: Xuất các bộ công khai từ Firestore
         id: export
         if: steps.export_tools.outcome == 'success'
-        continue-on-error: ${{ github.event_name == 'push' }}
+        continue-on-error: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
         env:
           FIREBASE_READER_JSON: ${{ secrets.FIREBASE_READER_JSON }}
           PRACTICE_PUBLIC_SET_IDS: ${{ vars.PRACTICE_PUBLIC_SET_IDS }}
@@ -48,7 +58,11 @@ jobs:
         run: node .github/scripts/publish-practice.cjs
       - name: Giữ bản ngân hàng đang công bố khi cập nhật website
         id: restore
-        if: github.event_name == 'push' && (steps.export_tools.outcome == 'failure' || steps.export.outcome == 'failure')
+        if: >-
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          (inputs.publish_mode == 'reuse' || steps.export_tools.outcome == 'failure' || steps.export.outcome == 'failure')
+        env:
+          PUBLISH_MODE: ${{ inputs.publish_mode }}
         run: |
           node <<'NODE'
           const fs = require('node:fs/promises');
@@ -81,7 +95,13 @@ jobs:
 
             await fs.writeFile('_site/on-luyen-data.json', bytes);
             await fs.appendFile(process.env.GITHUB_OUTPUT, 'publish=true\n');
-            console.log('::warning title=Giữ bản ngân hàng đã công bố::Website sẽ cập nhật bằng mã mới và dùng lại JSON đang được phục vụ. Mở bước xuất ngân hàng để xem lỗi.');
+            const detail = `Dùng JSON đang công bố gồm ${data.sets.length} bộ, xuất lúc ${data.publishedAt}.`;
+            if (process.env.PUBLISH_MODE === 'reuse') {
+              console.log(detail);
+            } else {
+              console.log('::warning title=Giữ bản ngân hàng đã công bố::' + detail + ' Mở bước xuất ngân hàng để xem lỗi.');
+            }
+            await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, '### Ngân hàng ôn luyện\n\n' + detail + '\n');
           }
 
           restorePublicBank().catch(error => {
