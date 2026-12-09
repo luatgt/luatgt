@@ -126,9 +126,7 @@ const ROOM_ENTRY_MESSAGES = {
 <script>
 // presence.js
 const PRESENCE_HEARTBEAT_MS = 20000;
-const PRACTICE_HEARTBEAT_MS = 120000;
 const PRESENCE_STALE_MS = 90000;
-const PRACTICE_STALE_MS = 300000;
 const PRESENCE_ACTIVITY_LABELS = {
   home: 'Trang chủ cá nhân', rooms: 'Sảnh phòng thi', details: 'Đang xem thông tin phòng',
   history: 'Xem lịch sử thi', select: 'Trang chọn đề', waiting: 'Phòng chờ',
@@ -154,7 +152,7 @@ function presenceIsOnline(data, now = Date.now()) {
     Number.isFinite(last) && Math.abs(now - last) < PRESENCE_STALE_MS;
 }
 
-function createStudentPresence(db, { code, getName, getUnit, onSignal, initialActivity = 'home' }) {
+function createStudentPresence(db, { code, getName, onSignal, initialActivity = 'home' }) {
   const ref = db.collection('presence').doc(code);
   const leaseKey = 'luatgtPresence_' + code;
   const owner = globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -179,11 +177,11 @@ function createStudentPresence(db, { code, getName, getUnit, onSignal, initialAc
     const priority = priorities[activity] || 1;
     const now = Date.now();
     if (lease && lease.owner !== owner && (lease.priority > priority || (lease.priority === priority && (!lease.hidden || document.hidden))) &&
-        now - lease.at < (lease.room ? PRESENCE_STALE_MS : PRACTICE_STALE_MS)) {
+        now - lease.at < PRESENCE_STALE_MS) {
       leaseOwned = false;
       return false;
     }
-    try { localStorage.setItem(leaseKey, JSON.stringify({ owner, priority, at: now, hidden: document.hidden, room: Boolean(roomId) })); }
+    try { localStorage.setItem(leaseKey, JSON.stringify({ owner, priority, at: now, hidden: document.hidden })); }
     catch (_) {}
     leaseOwned = true;
     return true;
@@ -202,16 +200,10 @@ function createStudentPresence(db, { code, getName, getUnit, onSignal, initialAc
   }
 
   function payload(status) {
-    const online = status !== 'offline';
-    const now = firebase.firestore.FieldValue.serverTimestamp();
     return {
-      studentCode: code, studentName: getName() || '', studentUnit: getUnit?.() || '', userType: 'student',
+      studentCode: code, studentName: getName() || '', userType: 'student',
       activity: status, currentSection: PRESENCE_ACTIVITY_LABELS[status],
-      isOnline: online, lastActive: now,
-      practiceOnlineAt: online && !roomId ? now : null,
-      practiceExamAt: status === 'exam' && !roomId ? now : null,
-      roomOnlineAt: online && roomId ? now : null,
-      roomExamAt: status === 'exam' && roomId ? now : null,
+      isOnline: status !== 'offline', lastActive: firebase.firestore.FieldValue.serverTimestamp(),
       tabHidden: status !== 'offline' && document.hidden,
       examRoomId: status === 'offline' ? null : roomId,
       currentRoomId: status === 'offline' ? null : roomId,
@@ -232,24 +224,18 @@ function createStudentPresence(db, { code, getName, getUnit, onSignal, initialAc
     releaseLease();
   }
 
-  function scheduleHeartbeat() {
-    clearInterval(interval);
-    if (!paused && !stopped) interval = setInterval(publish, roomId ? PRESENCE_HEARTBEAT_MS : PRACTICE_HEARTBEAT_MS);
-  }
-
   function resume() {
     if (stopped) return;
     paused = false;
-    scheduleHeartbeat();
+    clearInterval(interval);
+    interval = setInterval(publish, PRESENCE_HEARTBEAT_MS);
     publish();
   }
 
   function setActivity(status, targetRoom = null, details = () => ({})) {
-    const cadenceChanged = Boolean(roomId) !== Boolean(targetRoom);
     activity = status;
     roomId = targetRoom;
     getDetails = details;
-    if (cadenceChanged) scheduleHeartbeat();
     publish();
   }
 
@@ -288,15 +274,63 @@ function createStudentPresence(db, { code, getName, getUnit, onSignal, initialAc
 </script>
 <script>
 // student-results.js
-function studentResultFilters({ code, studentId, uid }) {
-  const keys = [
+function watchStudentExamResults(db, { code, studentId, uid, onResults, onError }) {
+  const candidates = [
     ['studentCode', code], ['studentCode', studentId], ['studentCode', uid],
     ['code', code], ['userId', uid]
   ];
-  return [...new Map(keys.filter(([, value]) => value)
-    .map(([field, value]) => [JSON.stringify([field, value]), [field, '==', value]])).values()];
-}
+  const queries = new Map(candidates.filter(([, value]) => value)
+    .map(([field, value]) => [JSON.stringify([field, value]), [field, value]]));
+  const pending = new Set(queries.keys());
+  const resultsByQuery = new Map();
+  let firstError = null;
+  let updateQueued = false;
+  let active = true;
 
+  function publish() {
+    if (!active || pending.size || updateQueued) return;
+    updateQueued = true;
+    queueMicrotask(() => {
+      updateQueued = false;
+      if (!active) return;
+      if (!resultsByQuery.size) {
+        onError(firstError || new Error('Không xác định được học viên.'));
+        return;
+      }
+      const unique = new Map();
+      for (const docs of resultsByQuery.values()) {
+        for (const doc of docs) {
+          const data = doc.data();
+          const time = roomTimestampMillis(data.timestamp);
+          unique.set(doc.id, { ...data, id: doc.id, timestamp: Number.isFinite(time) ? new Date(time) : null });
+        }
+      }
+      const results = [...unique.values()].sort((a, b) =>
+        (b.timestamp?.getTime() ?? -Infinity) - (a.timestamp?.getTime() ?? -Infinity) ||
+        a.id.localeCompare(b.id));
+      onResults(results);
+    });
+  }
+
+  const unsubscribers = [...queries].map(([key, [field, value]]) =>
+    db.collection('examResults').where(field, '==', value)
+      .onSnapshot({ includeMetadataChanges: true }, snapshot => {
+        if (snapshot.metadata?.fromCache || snapshot.metadata?.hasPendingWrites) return;
+        resultsByQuery.set(key, snapshot.docs);
+        pending.delete(key);
+        publish();
+      }, error => {
+        firstError ||= error;
+        resultsByQuery.delete(key);
+        pending.delete(key);
+        publish();
+      }));
+  if (!queries.size) publish();
+  return () => {
+    active = false;
+    unsubscribers.forEach(unsubscribe => unsubscribe());
+  };
+}
 </script>
 <script>
 // exam-scoring.js
@@ -838,7 +872,6 @@ header { padding-top: env(safe-area-inset-top); }
 </style>
 <link rel="icon" href="data:,">
 <script src="luatgt-access.js?v=20261208-login"></script>
-<script src="luatgt-firestore-read.js?v=20261208-quota"></script>
 </head>
 <body>
 
@@ -1117,8 +1150,7 @@ header { padding-top: env(safe-area-inset-top); }
               <tbody id="resultTableBody"></tbody>
             </table>
           </div>
-          <div id="noDataMsg" class="no-data" role="status">Đang tải tổng lượt thi…</div>
-          <button id="studentLoadResults" type="button" class="action-btn" onclick="loadExamResults()" style="margin:8px 0;">Tải 5 kết quả gần đây</button>
+          <div id="noDataMsg" class="no-data">🔍 Chưa có dữ liệu kiểm tra</div>
         </div>
       </div>
       <!-- Action Buttons -->
@@ -1606,7 +1638,7 @@ async function initPage() {
 
   // Giờ mới gọi các module Firestore
   try {
-    loadStudentExamCounts();
+    if (typeof loadExamResults       === 'function') loadExamResults();
     if (typeof loadNotifications     === 'function') loadNotifications();
     if (typeof loadNotifState        === 'function') loadNotifState();
     // ⚠️ NOTE: startExamRoomListener() chạy ngay để UI phản hồi nhanh.
@@ -1704,61 +1736,21 @@ async function _syncStudentFromFirestore(studentId) {
 // =====================================================================
 // EXAM RESULTS + CHART
 // =====================================================================
-function currentStudentResultFilters() {
-  return studentResultFilters({ code: studentCode, studentId: localStorage.getItem('studentId'), uid: auth?.currentUser?.uid });
-}
-
-async function loadStudentExamCounts() {
+function loadExamResults() {
   const status = document.getElementById('noDataMsg');
-  const any = currentStudentResultFilters();
-  if (!any.length) return;
-  try {
-    const snapshot = await LuatgtFirestoreRead.countSnapshot(auth, 'examResults', { any });
-    if (isKicked) return;
-    const passed = await LuatgtFirestoreRead.count(auth, 'examResults', {
-      any, filters: [['passed', '==', true]], readTime: snapshot.readTime
-    });
-    if (isKicked || studentResultsLoaded) return;
-    document.getElementById('totalExam').textContent = snapshot.value;
-    document.getElementById('passExam').textContent = passed;
-    document.getElementById('failExam').textContent = Math.max(0, snapshot.value - passed);
-    status.textContent = snapshot.value ? 'Bấm Tải 5 kết quả gần đây để xem từng bài.' : 'Chưa có dữ liệu kiểm tra.';
-    if (snapshot.value > 0) {
-      document.getElementById('chartWrap').style.display = 'block';
-      renderStudentResultsChart();
-    }
-  } catch (error) {
-    if (!studentResultsLoaded) status.textContent = 'Chưa tải được chỉ số. Bấm Tải 5 kết quả gần đây để thử lại.';
-    console.warn('Tổng lượt thi của học viên:', error.message);
-  }
-}
-
-let studentResultsLoaded = false;
-
-async function loadExamResults() {
-  const status = document.getElementById('noDataMsg');
-  const button = document.getElementById('studentLoadResults');
-  const any = currentStudentResultFilters();
-  if (!any.length || button.disabled || isKicked) return;
-  button.disabled = true;
   status.textContent = 'Đang tải dữ liệu…';
   status.style.display = 'block';
-  try {
-    const { records } = await LuatgtFirestoreRead.list(auth, 'examResults', {
-      any, fields: ['timestamp', 'setName', 'setCode', 'correctCount', 'score', 'totalQuestions', 'gradingResult', 'passed']
-    });
-    if (isKicked) return;
-    const recent = records.map(record => {
-      const time = roomTimestampMillis(record.timestamp);
-      return { ...record, timestamp: Number.isFinite(time) ? new Date(time) : null };
-    }).sort((a, b) => (b.timestamp?.getTime() ?? -Infinity) - (a.timestamp?.getTime() ?? -Infinity) || a.id.localeCompare(b.id));
-    studentResultsLoaded = true;
-    renderExamResults(recent);
-  } catch (error) {
-    status.textContent = 'Lỗi tải lịch sử thi: ' + (error.message || error.code);
-  } finally {
-    button.disabled = false;
-  }
+  document.getElementById('resultTableWrap').style.display = 'none';
+  document.getElementById('chartWrap').style.display = 'none';
+  UnsubManager.add('examResults', watchStudentExamResults(db, {
+    code: studentCode,
+    studentId: localStorage.getItem('studentId'),
+    uid: auth?.currentUser?.uid,
+    onResults: renderExamResults,
+    onError(error) {
+      status.textContent = 'Lỗi tải lịch sử thi: ' + (error.message || error.code);
+    }
+  }));
 }
 
 function renderExamResults(logs) {
@@ -2073,7 +2065,6 @@ function startPresence() {
   _studentPresence = createStudentPresence(db, {
     code: studentCode,
     getName: () => localStorage.getItem('studentName'),
-    getUnit: () => localStorage.getItem('studentUnit'),
     onSignal(signal) {
       if (signal.type !== 'warning' && signal.type !== 'broadcast') return false;
       showAdminWarning(signal.message);
