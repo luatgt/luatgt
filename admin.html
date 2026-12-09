@@ -1955,7 +1955,7 @@ const LIVE_MONITOR_CSS = `
 </style>
 
 <script src="luatgt-access.js"></script>
-<script src="luatgt-firestore-read.js?v=20261208-quota"></script>
+<script src="luatgt-firestore-read.js?v=20261209-sync"></script>
 </head>
 
     
@@ -2192,7 +2192,7 @@ const LIVE_MONITOR_CSS = `
                         <option value="15">15 phút</option>
                     </select>
                     <button type="button" class="btn btn-primary btn-sm" id="refreshAdminNow" onclick="refreshAdminNow()">Cập nhật ngay</button>
-                    <span>Cập nhật lúc <b id="lastUpdateTime">—</b></span>
+                    <span>Đã cập nhật lúc <b id="lastUpdateTime">—</b></span>
                     <span role="status" id="adminPollStatus"></span>
 
                 </div>
@@ -2217,9 +2217,9 @@ const LIVE_MONITOR_CSS = `
 
                     <div class="card-label">Học viên</div>
 
-                    <div class="card-value" id="totalStudents">0</div>
+                    <div class="card-value" id="totalStudents">—</div>
 
-                    <div class="card-subtitle">Hoạt động: <strong id="activeStudents" style="color:var(--success);">0</strong> · Khóa: <strong id="lockedStudentsD" style="color:var(--danger);">0</strong></div>
+                    <div class="card-subtitle">Hoạt động: <strong id="activeStudents" style="color:var(--success);">—</strong> · Khóa: <strong id="lockedStudentsD" style="color:var(--danger);">—</strong></div>
 
                 </div>
 
@@ -2237,7 +2237,7 @@ const LIVE_MONITOR_CSS = `
 
                     <div class="card-label">Học viên online</div>
 
-                    <div class="card-value" id="onlineCount" style="color:var(--success);">0</div>
+                    <div class="card-value" id="onlineCount" style="color:var(--success);">—</div>
 
                     <div class="card-subtitle">Học viên đang thi <strong id="examingCount" style="color:var(--warning);">—</strong></div>
 
@@ -2257,9 +2257,9 @@ const LIVE_MONITOR_CSS = `
 
                     <div class="card-label">Lượt thi</div>
 
-                    <div class="card-value" id="todayExams">0</div>
+                    <div class="card-value" id="todayExams">—</div>
 
-                    <div class="card-subtitle">Đạt: <strong id="todayPass" style="color:var(--success);">0</strong> · Không đạt: <strong id="todayFail" style="color:var(--danger);">0</strong></div>
+                    <div class="card-subtitle">Đạt: <strong id="todayPass" style="color:var(--success);">—</strong> · Không đạt: <strong id="todayFail" style="color:var(--danger);">—</strong></div>
 
                 </div>
 
@@ -14890,13 +14890,13 @@ function bindGlobalEvents() {
 const ADMIN_POLL_MINUTES = [2, 5, 10, 15];
 const ADMIN_POLL_DEFAULT = 5;
 let adminPollTimer = null;
-let adminPollRequest = null;
-let adminPollController = null;
+let activeAdminPoll = null;
 let adminReady = false;
 let adminPageAway = false;
 let adminPane = 'dashboard';
 let adminTodayLoaded = null;
 let adminHistoryCounts = null;
+let adminOverviewDay = null;
 let adminPresenceRequest = null;
 let adminPresenceLoadedRoom = null;
 
@@ -14928,10 +14928,10 @@ function scheduleAdminPoll() {
 
 async function readAdminOverview(signal, fullRefresh) {
     const today = roomDayMillis(roomDateTimeInputValue(Date.now()).slice(0, 10));
-    if (adminTodayLoaded && adminTodayLoaded !== today) {
+    if (adminOverviewDay !== today) {
+        adminOverviewDay = today;
         adminTodayLoaded = null;
-        safeSet('avgScoreD', '—');
-        safeSet('bestTodayD', '—');
+        for (const id of ['todayExams', 'todayPass', 'todayFail', 'avgScoreD', 'bestTodayD']) safeSet(id, '—');
         safeSet('activityCount', '');
         safeSet('liveFeed', 'Bấm Tải chi tiết hôm nay để xem bài thi.');
         document.getElementById('activityTableBody').replaceChildren();
@@ -14948,9 +14948,10 @@ async function readAdminOverview(signal, fullRefresh) {
         ? LuatgtFirestoreRead.countSnapshot(auth, 'examResults', { signal })
         : Promise.resolve(null);
     // Read exam counts at one server snapshot when establishing a new baseline.
-    const examCount = filters => history.catch(() => null).then(snapshot =>
+    const examCount = filters => history.then(snapshot =>
         LuatgtFirestoreRead.count(auth, 'examResults', { filters, signal, readTime: snapshot?.readTime }));
     const expressions = [
+        ['maintenance', LuatgtFirestoreRead.getDocument(auth, 'systemConfig', 'maintenance', { signal })],
         ['totalStudents', counts('students')],
         ['lockedStudentsD', counts('students', [['status', '==', 'locked']])],
         ['totalSets', counts('questionSets', [['status', '==', 'active']])],
@@ -14969,12 +14970,8 @@ async function readAdminOverview(signal, fullRefresh) {
         ...Array.from({ length: 6 }, (_, index) =>
             ['day' + index, examCount(dayFilters(first + index * EXAM_DAY_MS))])
     );
-    const [results, maintenance] = await Promise.all([
-        Promise.allSettled(expressions.map(([, request]) => request)),
-        db.collection('systemConfig').doc('maintenance').get({ source: 'server' }).catch(() => null)
-    ]);
+    const results = await Promise.allSettled(expressions.map(([, request]) => request));
     if (signal.aborted || !canAdminRead()) return false;
-    if (maintenance) document.getElementById('maintenanceBanner').classList.toggle('show', maintenance.data()?.enabled === true);
     const data = {};
     const failed = [];
     results.forEach((result, index) => {
@@ -14982,6 +14979,9 @@ async function readAdminOverview(signal, fullRefresh) {
         if (result.status === 'fulfilled') data[key] = result.value;
         else failed.push([key, result.reason]);
     });
+    if (Object.hasOwn(data, 'maintenance')) {
+        document.getElementById('maintenanceBanner').classList.toggle('show', data.maintenance?.enabled === true);
+    }
     const has = (...keys) => keys.every(key => Number.isFinite(data[key]));
     if (refreshHistory && has('totalExamsD', 'day6')) {
         adminHistoryCounts = {
@@ -14991,54 +14991,67 @@ async function readAdminOverview(signal, fullRefresh) {
             totalPassed: data.passed,
             days: Array.from({ length: 6 }, (_, index) => data['day' + index] ?? null)
         };
-    } else if (!refreshHistory) {
+    } else if (refreshHistory) {
+        adminHistoryCounts = null;
+    } else {
         const base = adminHistoryCounts;
         base.days.forEach((value, index) => { data['day' + index] = value; });
         if (has('day6')) data.totalExamsD = base.totalBefore + data.day6;
-        data.passed = base.passBefore != null && has('todayPass') ? base.passBefore + data.todayPass : base.totalPassed;
+        if (base.passBefore != null && has('todayPass')) data.passed = base.passBefore + data.todayPass;
+        else if (has('day6')) data.passed = base.totalPassed;
     }
     for (const id of ['totalStudents', 'lockedStudentsD', 'totalSets', 'totalExamsD']) {
-        safeSet(id, data[id] ?? '—');
+        if (has(id)) safeSet(id, data[id]);
     }
-    safeSet('activeStudents', has('totalStudents', 'lockedStudentsD') ? data.totalStudents - data.lockedStudentsD : '—');
-    safeSet('warningCount', data.lockedStudentsD ?? '—');
-    safeSet('todayExams', data.day6 ?? '—');
-    if (has('todayPass', 'day6') || !adminTodayLoaded) {
-        safeSet('todayPass', data.todayPass ?? '—');
-        safeSet('todayFail', has('day6', 'todayPass') ? Math.max(0, data.day6 - data.todayPass) : '—');
+    if (has('totalStudents', 'lockedStudentsD')) safeSet('activeStudents', data.totalStudents - data.lockedStudentsD);
+    if (has('lockedStudentsD')) safeSet('warningCount', data.lockedStudentsD);
+    if (has('day6')) safeSet('todayExams', data.day6);
+    if (has('todayPass')) safeSet('todayPass', data.todayPass);
+    if (has('day6', 'todayPass')) safeSet('todayFail', Math.max(0, data.day6 - data.todayPass));
+    if (has('passed', 'totalExamsD')) {
+        safeSet('passRateD', data.totalExamsD ? Math.round(data.passed * 100 / data.totalExamsD) + '%' : '—');
+        dashboardPassFail = { pass: data.passed, fail: Math.max(0, data.totalExamsD - data.passed) };
     }
-    safeSet('passRateD', data.totalExamsD && has('passed') ? Math.round(data.passed * 100 / data.totalExamsD) + '%' : '—');
     const online = has('practiceOnline', 'roomOnline') ? data.practiceOnline + data.roomOnline : null;
     const examing = has('practiceExam', 'roomExam') ? data.practiceExam + data.roomExam : null;
-    safeSet('onlineCount', online ?? '—');
-    document.getElementById('onlineLiveBadge').style.display = online ? 'inline-block' : 'none';
-    safeSet('examingCount', examing ?? '—');
-    safeSet('browsingCount', online != null && examing != null ? Math.max(0, online - examing) : '—');
-    const sidebarBadge = document.getElementById('sidebarOnlineBadge');
-    sidebarBadge.textContent = examing ?? '';
-    sidebarBadge.style.display = examing ? 'inline-block' : 'none';
+    if (online != null) {
+        safeSet('onlineCount', online);
+        document.getElementById('onlineLiveBadge').style.display = online ? 'inline-block' : 'none';
+    }
+    if (examing != null) {
+        safeSet('examingCount', examing);
+        const sidebarBadge = document.getElementById('sidebarOnlineBadge');
+        sidebarBadge.textContent = examing;
+        sidebarBadge.style.display = examing ? 'inline-block' : 'none';
+    }
+    if (online != null && examing != null) safeSet('browsingCount', Math.max(0, online - examing));
     if (has('reports', 'reportsRead') && adminPane !== 'question_reports') {
         updateQuestionReportsBadge(Math.max(0, data.reports - data.reportsRead));
     }
+    const previousDays = new Map(dashboardExamSeries.map(entry => [entry.label, entry.value]));
     dashboardExamSeries = Array.from({ length: 7 }, (_, index) => {
         const day = roomDateTimeInputValue(first + index * EXAM_DAY_MS).slice(0, 10);
-        return { label: day.slice(8, 10) + '/' + day.slice(5, 7), value: data['day' + index] ?? null };
+        const label = day.slice(8, 10) + '/' + day.slice(5, 7);
+        return { label, value: data['day' + index] ?? previousDays.get(label) ?? null };
     });
-    dashboardPassFail = has('passed', 'totalExamsD')
-        ? { pass: data.passed, fail: Math.max(0, data.totalExamsD - data.passed) }
-        : { pass: 0, fail: 0 };
     if (adminPane === 'dashboard') renderDashboardCharts();
-    if (failed.length) {
-        const missingDailyIndex = failed.some(([key, error]) => key === 'todayPass' && error.code === 'failed-precondition');
-        safeSet('adminPollStatus', missingDailyIndex && failed.length === 1
-            ? 'Tải chi tiết hôm nay hoặc tạo chỉ mục để xem số lượt đạt trong ngày.'
-            : 'Một số chỉ số chưa tải được. Bấm Cập nhật ngay để thử lại.');
-        for (const [key, error] of failed) console.warn('Tổng quan', key, error.message);
+
+    const onlyMissingIndex = failed.length === 1 &&
+        failed[0][0] === 'todayPass' && failed[0][1]?.code === 'failed-precondition';
+    if (!failed.length || onlyMissingIndex) updateLastUpdateTime();
+    const quotaLimited = failed.some(([, error]) => ['resource-exhausted', 'quota-exceeded']
+        .includes(String(error?.code || '').split('/').at(-1)));
+    if (quotaLimited) {
+        safeSet('adminPollStatus', 'Firestore đang giới hạn lượt đọc. Số đã có được giữ để đối chiếu.');
+    } else if (onlyMissingIndex) {
+        safeSet('adminPollStatus', 'Các chỉ số đã cập nhật. Tạo chỉ mục để xem tự động số lượt đạt hôm nay.');
+        console.warn('Chỉ mục lượt đạt hôm nay:', failed[0][1].message);
+    } else if (failed.length) {
+        safeSet('adminPollStatus', 'Một số chỉ số chưa cập nhật được. Bấm Cập nhật ngay để thử lại.');
     } else {
-        safeSet('adminPollStatus', '');
+        safeSet('adminPollStatus', 'Đã lấy số liệu mới.');
     }
-    if (failed.length < expressions.length) updateLastUpdateTime();
-    return failed.length < expressions.length;
+    return !failed.length || onlyMissingIndex;
 }
 
 async function loadDashboardToday() {
@@ -15100,39 +15113,47 @@ function refreshAdminPane(manual) {
     }
 }
 
-async function runAdminPoll(manual = false, fullRefresh = manual) {
+function runAdminPoll(manual = false, fullRefresh = manual) {
     if (!canAdminRead()) return;
-    if (adminPollRequest) return adminPollRequest;
+    if (activeAdminPoll && !manual && !fullRefresh) return activeAdminPoll.promise;
+
     clearTimeout(adminPollTimer);
-    const button = document.getElementById('refreshAdminNow');
-    button.disabled = true;
-    safeSet('adminPollStatus', 'Đang cập nhật…');
-    const controller = new AbortController();
-    adminPollController = controller;
-    const timeout = setTimeout(() => controller.abort(), 20000);
-    adminPollRequest = Promise.allSettled([
-        readAdminOverview(controller.signal, fullRefresh),
-        Promise.resolve().then(() => refreshAdminPane(manual))
-    ]);
-    try {
-        const [overview] = await adminPollRequest;
-        if (overview.status === 'rejected' || overview.value === false && controller.signal.aborted && canAdminRead()) {
-            safeSet('adminPollStatus', 'Chưa cập nhật được. Bấm Cập nhật ngay để thử lại.');
-        }
-    } finally {
-        clearTimeout(timeout);
-        adminPollRequest = null;
-        adminPollController = null;
-        button.disabled = false;
+    activeAdminPoll?.controller.abort();
+    const poll = { controller: new AbortController(), promise: null };
+    activeAdminPoll = poll;
+    document.getElementById('refreshAdminNow').disabled = false;
+    safeSet('adminPollStatus', manual ? 'Đang lấy số liệu trực tiếp từ Firestore…' : 'Đang tự cập nhật…');
+
+    const { signal } = poll.controller;
+    poll.promise = LuatgtAccess.withDeadline(
+        readAdminOverview(signal, fullRefresh), 18000,
+        'Máy chủ phản hồi chậm. Bấm Cập nhật ngay để thử lại.'
+    ).then(ok => {
+        if (activeAdminPoll !== poll || signal.aborted || !canAdminRead()) return false;
+        // A detail panel refresh has its own loading state and does not block the overview button.
+        Promise.resolve().then(() => {
+            if (!signal.aborted && canAdminRead()) return refreshAdminPane(manual);
+        }).catch(error => console.warn('Cập nhật chi tiết:', error.message));
+        return ok;
+    }).catch(error => {
+        poll.controller.abort();
+        if (activeAdminPoll === poll && canAdminRead()) safeSet('adminPollStatus', LuatgtAccess.message(error));
+        return false;
+    }).finally(() => {
+        if (activeAdminPoll !== poll) return;
+        activeAdminPoll = null;
         scheduleAdminPoll();
-    }
+    });
+    return poll.promise;
 }
 
 function refreshAdminNow() { return runAdminPoll(true); }
 
 function suspendAdminReads() {
     clearTimeout(adminPollTimer);
-    adminPollController?.abort();
+    const previous = activeAdminPoll;
+    activeAdminPoll = null;
+    previous?.controller.abort();
     stopQuestionReports();
     adminMaintenanceGate?.stop();
     adminMaintenanceGate = null;
@@ -15148,12 +15169,10 @@ function resumeAdminReads() {
     if (adminPane === 'question_reports') startQuestionReports();
     if (adminPane === 'system') loadMaintenanceState();
     if (adminPane === 'online_detail') startMonitorClock();
-    const pending = adminPollRequest;
-    if (pending) pending.finally(() => { if (canAdminRead()) runAdminPoll(); });
-    else runAdminPoll();
+    runAdminPoll();
 }
 
-async function initializeSystem() {
+function initializeSystem() {
     adminReady = true;
     let stored;
     try { stored = Number(localStorage.getItem(adminPollSettingKey())); } catch (_) {}
@@ -15171,8 +15190,8 @@ async function initializeSystem() {
         adminPageAway = false;
         resumeAdminReads();
     });
-    await runAdminPoll();
     hideLoading();
+    runAdminPoll(false, true);
 }
 
 
@@ -15235,7 +15254,7 @@ window.onload = async function () {
 
     // ── Khởi tạo hệ thống (auth đã xong ở Bước 1) ────────────────
 
-    await initializeSystem();
+    initializeSystem();
 
     // ── Bước 5: Lắng nghe auth state — auto-logout nếu hết phiên ─
 

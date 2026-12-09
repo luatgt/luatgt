@@ -124,6 +124,7 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none;}
 }
 </style>
 <script src="luatgt-access.js?v=20261208-login"></script>
+<script src="luatgt-firestore-read.js?v=20261209-sync"></script>
 </head>
 <body>
 <!-- BẢO TRÌ -->
@@ -632,16 +633,23 @@ async function login(){
   } else {
     // Nhánh học viên: mã HV → doStudentLogin
     setLoading(true,'Đang xác thực học viên...');
-    const attempt = { active: true };
+    const attempt = { active: true, controller: new AbortController() };
     try {
       await LuatgtAccess.withDeadline(
         doStudentLogin(raw, pass, attempt), 14000, 'Đăng nhập chưa được máy chủ xác nhận. Vui lòng thử lại.'
       );
     } catch (err) {
-      if (err.code === 'maintenance') showMaintenancePage();
-      else showError('⚠️ ' + escapeHtml(LuatgtAccess.message(err)));
+      if (err.code === 'maintenance') {
+        showMaintenancePage();
+      } else {
+        const code = String(err?.code || '').split('/').at(-1);
+        const practice = ['resource-exhausted', 'quota-exceeded', 'too-many-requests'].includes(code)
+          ? '<br><a href="on-luyen.html">Mở trang ôn luyện công khai</a>' : '';
+        showError('⚠️ ' + escapeHtml(LuatgtAccess.message(err)) + practice);
+      }
     } finally {
       attempt.active = false;
+      attempt.controller.abort();
       setLoading(false);
     }
   }
@@ -649,33 +657,37 @@ async function login(){
 // ================================================================
 // ĐĂNG NHẬP HỌC VIÊN
 // ================================================================
-async function findStudent(raw) {
+async function findStudent(raw, signal) {
   const input = raw.normalize('NFKC').trim();
-  const students = db.collection('students');
   const canonical = input.toUpperCase();
   const canReadDocument = !input.includes('/') && input !== '.' && input !== '..';
+  const read = id => LuatgtFirestoreRead.getDocument(auth, 'students', id, { signal });
+  const match = (field, op, value) => LuatgtFirestoreRead.list(auth, 'students', {
+    filters: [[field, op, value]], limit: 2, signal
+  });
+  const profile = record => ({ ...record, docId: record.id });
   if (canReadDocument) {
-    const document = await students.doc(canonical).get({ source: 'server' });
-    if (document.exists) return { id: document.id, ...document.data(), docId: document.id };
+    const direct = await read(canonical);
+    if (direct) return profile(direct);
   }
   const codes = [...new Set([canonical, input, input.toLowerCase()])];
   const [original, matchingCode] = await Promise.all([
-    canReadDocument && input !== canonical ? students.doc(input).get({ source: 'server' }) : null,
-    students.where('code', 'in', codes).limit(2).get({ source: 'server' })
+    canReadDocument && input !== canonical ? read(input) : null,
+    match('code', 'in', codes)
   ]);
-  if (original?.exists) return { id: original.id, ...original.data(), docId: original.id };
-  if (matchingCode.size === 1) {
-    const document = matchingCode.docs[0];
-    return { id: document.id, ...document.data(), docId: document.id };
-  }
-  if (matchingCode.size > 1) throw new Error('Có nhiều học viên khớp thông tin. Hãy kiểm tra mã học viên.');
-  const normalizedName = await students.where('nameNorm', '==', normalize(input)).limit(2).get({ source: 'server' });
-  const matches = normalizedName.empty
-    ? await students.where('name', '==', input).limit(2).get({ source: 'server' })
-    : normalizedName;
-  if (matches.size > 1) throw new Error('Có nhiều học viên khớp thông tin. Hãy nhập mã học viên.');
-  const document = matches.docs[0];
-  return document ? { id: document.id, ...document.data(), docId: document.id } : null;
+  if (original) return profile(original);
+  if (matchingCode.records.length === 1) return profile(matchingCode.records[0]);
+  if (matchingCode.records.length > 1) throw new Error('Có nhiều học viên khớp thông tin. Hãy kiểm tra mã học viên.');
+
+  const [normalized, exact] = await Promise.allSettled([
+    match('nameNorm', '==', normalize(input)),
+    match('name', '==', input)
+  ]);
+  if (normalized.status === 'rejected') throw normalized.reason;
+  if (!normalized.value.records.length && exact.status === 'rejected') throw exact.reason;
+  const names = normalized.value.records.length ? normalized.value.records : exact.value.records;
+  if (names.length > 1) throw new Error('Có nhiều học viên khớp thông tin. Hãy nhập mã học viên.');
+  return names.length ? profile(names[0]) : null;
 }
 
 function checkLoginAttempt(attempt) {
@@ -683,14 +695,24 @@ function checkLoginAttempt(attempt) {
 }
 
 async function doStudentLogin(raw, pass, attempt){
-  if (!firebaseReady || !db) throw new Error('Firebase chưa sẵn sàng. Hãy thử lại.');
-  await requireOpenLogin();
-  checkLoginAttempt(attempt);
-  const st = await findStudent(raw);
+  if (!firebaseReady || !db || !window.LuatgtFirestoreRead) {
+    throw new Error('Chưa tải được thành phần đăng nhập. Hãy tải lại trang.');
+  }
+  const gate = watchLoginMaintenance();
+  if (gate.current.enabled || gate.current.error) await gate.requireOpen();
+  setLoading(true, 'Đang tìm mã học viên…');
+  const [, st] = await Promise.all([
+    gate.requireOpen(),
+    ensureAuth().then(() => {
+      checkLoginAttempt(attempt);
+      return findStudent(raw, attempt.controller.signal);
+    })
+  ]);
   checkLoginAttempt(attempt);
   if(!st){ showError('❌ Không tìm thấy học viên. Vui lòng kiểm tra lại <b>Mã học viên</b> đã được cấp.'); return; }
   if(st.status==='locked'){ showError('🔒 Tài khoản đã bị khóa. Liên hệ Quản trị viên.'); return; }
   
+  setLoading(true, 'Đang kiểm tra mật khẩu…');
   const sid = st.docId;
   const storedHash = st.password ?? '';
   const missingPassword = storedHash === '';
@@ -708,10 +730,11 @@ async function doStudentLogin(raw, pass, attempt){
   }
   
   const usingDefault = !st.passwordChanged && (missingPassword || await isDefaultPass(pass));
-  const verified = await requireOpenLogin();
+  const verified = await gate.requireOpen();
   checkLoginAttempt(attempt);
+  setLoading(true, 'Đang xác nhận phiên học viên…');
   const session = await createSession(sid, verified.generation, attempt);
-  const current = await requireOpenLogin();
+  const current = await gate.requireOpen();
   checkLoginAttempt(attempt);
   if (session.generation !== current.generation) {
     throw new Error('Phiên bị gián đoạn do bảo trì. Hãy đăng nhập lại.');

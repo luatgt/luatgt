@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' https: data:; base-uri 'none'; form-action 'none'">
+<title>Ôn luyện luật giao thông | LuậtGT</title>
+<style>
+:root{color-scheme:light;--navy:#16334a;--blue:#175b96;--border:#cfdae2;--muted:#4a5f70;--bg:#f4f7fa;--green:#166641;--red:#a82b28}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--navy)}
+header{padding:1.1rem max(1rem,calc((100% - 52rem)/2));background:var(--navy);color:white}
+h1{font-size:clamp(1.4rem,4vw,2rem);margin:0}
+header p{margin:.2rem 0 0;color:#e0eef8;font-size:.94rem}
+main{width:min(52rem,100% - 2rem);margin:1.25rem auto 3rem}
+section{background:white;border:1px solid var(--border);border-radius:1rem;padding:clamp(1rem,4vw,1.6rem)}
+h2{font-size:1.25rem;line-height:1.35;margin:0 0 .8rem}
+p{margin:.45rem 0}
+label{display:block;font-weight:650;margin-bottom:.35rem}
+select,button{font:inherit}
+select{color:inherit;border:1px solid var(--border);background:white;border-radius:.55rem;padding:.6rem;width:100%}
+button{color:var(--navy);background:white;border:1px solid var(--border);border-radius:.6rem;padding:.55rem .85rem;cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+button:focus-visible,select:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid #2784cf;outline-offset:2px}
+.primary{color:white;background:var(--blue);border-color:var(--blue);font-weight:650}
+.actions,.bar{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap}
+.actions{margin-top:1rem}
+.actions .submit{margin-left:auto}
+.bar{justify-content:space-between;margin-bottom:.8rem}
+.meta{color:var(--muted);font-size:.92rem}
+.timer{font-variant-numeric:tabular-nums;font-weight:750;background:#e9f2fa;border-radius:.5rem;padding:.2rem .6rem}
+.critical{display:inline-block;color:#752a13;background:#fff2dd;border-radius:.45rem;padding:.2rem .6rem;margin-bottom:.55rem;font-weight:650}
+img.question{display:block;max-width:100%;max-height:21rem;margin:.7rem 0;object-fit:contain;border-radius:.45rem}
+fieldset{border:0;margin:.7rem 0 0;padding:0;display:grid;gap:.45rem}
+label.choice{display:flex;gap:.55rem;align-items:baseline;margin:0;padding:.65rem .75rem;border:1px solid var(--border);border-radius:.55rem;font-weight:400}
+.choice input{flex:none}
+.choice:has(input:checked){border-color:var(--blue);background:#e9f2fa}
+.grid{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:1rem}
+.grid button{min-width:2.35rem;padding:.22rem}
+.grid .answered{background:#e5f3ea;color:var(--green)}
+.grid .critical-question{border-color:#b6673b}
+.grid [aria-current="true"]{outline:2px solid var(--blue);outline-offset:1px}
+.error,.fail{color:var(--red)}
+.pass{color:var(--green)}
+details{border-top:1px solid var(--border);padding:.45rem 0}
+summary{cursor:pointer;font-weight:650}
+details ol{padding-left:1.65rem}
+details li{margin:.15rem 0}
+.correct{color:var(--green);font-weight:680}
+</style>
+</head>
+<body>
+<header>
+  <h1>Ôn luyện luật giao thông</h1>
+  <p>Chọn một bộ đề công khai để luyện tập. Kết quả hiển thị trên trình duyệt này.</p>
+</header>
+<main>
+  <section id="choose" aria-labelledby="chooseTitle">
+    <h2 id="chooseTitle">Chọn bộ đề</h2>
+    <label for="set">Bộ đề ôn luyện</label>
+    <select id="set" disabled><option>Đang tải bộ đề…</option></select>
+    <div id="paperSelect" hidden>
+      <label for="paper">Mã đề cố định</label>
+      <select id="paper"></select>
+    </div>
+    <p id="setInfo"></p>
+    <p id="version" class="meta"></p>
+    <div class="actions">
+      <button id="start" class="primary" disabled>Bắt đầu làm bài</button>
+      <button id="retry" type="button" hidden>Tải lại ngân hàng đề</button>
+    </div>
+    <p id="error" class="error" role="status" hidden></p>
+  </section>
+  <section id="exam" aria-labelledby="questionTitle" hidden>
+    <div class="bar">
+      <p class="meta" id="examInfo"></p>
+      <span class="timer" id="clock" aria-label="Thời gian còn lại"></span>
+    </div>
+    <p id="critical" class="critical" hidden>Câu điểm liệt</p>
+    <h2 id="questionTitle" tabindex="-1"></h2>
+    <div id="picture"></div>
+    <fieldset id="answers" aria-label="Chọn đáp án"></fieldset>
+    <div class="actions">
+      <button id="prev">Câu trước</button>
+      <button id="next">Câu sau</button>
+      <button id="submit" class="primary submit">Nộp bài</button>
+    </div>
+    <div class="grid" id="grid" aria-label="Danh sách câu hỏi"></div>
+  </section>
+  <section id="result" aria-labelledby="verdict" hidden>
+    <h2 id="verdict" tabindex="-1"></h2>
+    <p id="summary"></p>
+    <p id="grade" hidden></p>
+    <p id="criticalResult" class="error" hidden></p>
+    <div class="actions"><button id="restart" class="primary">Chọn bộ đề</button></div>
+    <h2 style="margin-top:1.1rem">Xem lại bài làm</h2>
+    <div id="review"></div>
+  </section>
+</main>
+<script>
+const EXAM_POINT_SCALE = 10;
+const examPointFormatter = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
+
+function formatExamPoints(value) {
+  return `${examPointFormatter.format(value)}/${EXAM_POINT_SCALE}`;
+}
+
+function formatExamDuration(seconds) {
+  if (seconds == null || seconds === '') return '—';
+  const total = Number(seconds);
+  if (!Number.isInteger(total) || total < 0) return '—';
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function getExamDurationSeconds(set, defaultMinutes = 19) {
+  const minutes = Number(set.examTime || set.duration || set.timeLimit || defaultMinutes);
+  return Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes * 60) : defaultMinutes * 60;
+}
+
+function getExamCriticalCount(set) {
+  return Number(set.lietCount ?? set.lietQuestion ?? set.criticalCount ?? set.numLiet ?? (set.hasLiet ? 1 : 0));
+}
+
+function getExamGroupCounts(set) {
+  return (Array.isArray(set.groupDetails) ? set.groupDetails : []).map(group => Number(group.count ?? group.questionCount ?? 0));
+}
+
+function getSeparateLietCount(set, total, groupCounts) {
+  if (set.lietSeparateCount != null) return Number(set.lietSeparateCount);
+  const criticalCount = getExamCriticalCount(set);
+  if (!groupCounts.length) return criticalCount;
+  const allocated = groupCounts.reduce((sum, count) => sum + count, 0);
+  return Math.max(0, Math.min(criticalCount, total - allocated));
+}
+
+function getQuestionGroupIndex(question) {
+  if (question.groupIndex == null || question.groupIndex === '') return null;
+  const index = Number(question.groupIndex);
+  return Number.isInteger(index) ? index : null;
+}
+
+function isSeparateLietQuestion(question) {
+  return getQuestionGroupIndex(question) === -1;
+}
+
+function isLietQuestion(question) {
+  return isSeparateLietQuestion(question) || (question.isLiet ?? question.isLietQuestion) === true;
+}
+
+function getExamQuestionLayout(set, defaultTotal = 0) {
+  const total = Number(set.totalQuestions || set.questionCount || defaultTotal);
+  const criticalCount = getExamCriticalCount(set);
+  const groupCounts = getExamGroupCounts(set);
+  const separateCount = getSeparateLietCount(set, total, groupCounts);
+  const positions = criticalCount > 0 && Array.isArray(set.lietPositions) ? set.lietPositions.map(Number) : [];
+
+  if (!Number.isSafeInteger(total) || total <= 0) throw new Error('Hãy nhập tổng số câu của đề thi.');
+  if (!Number.isSafeInteger(criticalCount) || criticalCount < 0 || criticalCount > total) {
+    throw new Error('Số câu điểm liệt phải từ 0 đến tổng số câu của đề.');
+  }
+  if (!Number.isSafeInteger(separateCount) || separateCount < 0 || separateCount > criticalCount) {
+    throw new Error('Số câu lấy từ kho liệt riêng phải từ 0 đến số câu điểm liệt trong đề.');
+  }
+  const groupTotal = total - separateCount;
+  if (groupCounts.some(count => !Number.isSafeInteger(count) || count < 0) ||
+      (groupCounts.length && groupCounts.reduce((sum, count) => sum + count, 0) !== groupTotal)) {
+    throw new Error(`Tổng số câu lấy theo nhóm phải bằng ${groupTotal}. Đề có ${total} câu và dành ${separateCount} câu cho kho liệt riêng.`);
+  }
+  if (positions.length && (positions.length !== criticalCount || new Set(positions).size !== positions.length ||
+      positions.some(position => !Number.isSafeInteger(position) || position < 1 || position > total))) {
+    throw new Error('Điền đủ vị trí câu điểm liệt khác nhau trong phạm vi đề, hoặc để trống tất cả để bốc vị trí ngẫu nhiên.');
+  }
+  return { total, criticalCount, separateCount, groupCounts, positions };
+}
+
+function validateExamGrading(config, totalQuestions, durationSeconds) {
+  if (config?.enabled !== true) return null;
+  const { rules } = config;
+  if (!Array.isArray(rules) || rules.length === 0) throw new Error('Hãy thêm ít nhất một quy tắc chấm điểm.');
+
+  const usedConditions = new Set();
+  const checkedRules = rules.map((rule, index) => {
+    const { minCorrect, maxSeconds, points } = rule || {};
+    const row = `Quy tắc ${index + 1}`;
+    if (!Number.isInteger(minCorrect) || minCorrect < 0 || minCorrect > totalQuestions) {
+      throw new Error(`${row} cần số câu đúng tối thiểu từ 0 đến ${totalQuestions}.`);
+    }
+    if (maxSeconds !== null && (!Number.isInteger(maxSeconds) || maxSeconds < 1 || maxSeconds > durationSeconds)) {
+      throw new Error(`${row} cần thời gian tối đa hợp lệ đến ${formatExamDuration(durationSeconds)}. Có thể để trống nếu không giới hạn.`);
+    }
+    if (!Number.isFinite(points) || points < 0 || points > EXAM_POINT_SCALE) {
+      throw new Error(`${row} cần mức điểm từ 0 đến 10.`);
+    }
+    const condition = `${minCorrect}/${maxSeconds}`;
+    if (usedConditions.has(condition)) throw new Error(`${row} bị trùng điều kiện với một quy tắc trước đó.`);
+    usedConditions.add(condition);
+    return { minCorrect, maxSeconds, points };
+  });
+  return { enabled: true, rules: checkedRules };
+}
+
+function evaluateExamGrading(grading, correct, elapsedMs) {
+  if (!grading) return null;
+  let matchedRule = null;
+  for (const rule of grading.rules) {
+    if (correct >= rule.minCorrect && (rule.maxSeconds === null || elapsedMs <= rule.maxSeconds * 1000) &&
+        (!matchedRule || rule.points > matchedRule.points)) {
+      matchedRule = rule;
+    }
+  }
+  return { points: matchedRule?.points ?? 0, matchedRule, elapsedMs };
+}
+
+function normalizeExamAnswer(value, answerCount) {
+  const text = String(value ?? '').trim().toUpperCase();
+  const index = /^[A-E]$/.test(text) ? text.charCodeAt(0) - 64 : /^\d+$/.test(text) ? Number(text) : NaN;
+  return Number.isInteger(index) && index >= 1 && index <= answerCount ? index : null;
+}
+
+const ExamPapers = (() => {
+  function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+  function pickRandom(arr, n) {
+    return shuffle([...arr]).slice(0, Math.min(n, arr.length));
+  }
+
+  function buildExamQuestions(set, layout, questionBank) {
+    const hasGroups = layout.groupCounts.length > 0;
+    const standalone = [];
+    // Bộ đề cũ không khai báo nhóm dùng chung một ngân hàng theo tổng số câu.
+    const useLegacyPool = !hasGroups && set.lietSeparateCount == null;
+    const counts = hasGroups ? layout.groupCounts : [layout.total - layout.separateCount];
+    const groups = counts.map((count, index) => ({
+      count, name: set.groupDetails?.[index]?.name || (hasGroups ? `Nhóm ${index + 1}` : 'Ngân hàng câu hỏi'),
+      normal: [], critical: [], minCritical: 0, maxCritical: 0
+    }));
+
+    for (const question of questionBank) {
+      const answers = Array.isArray(question.answers) ? question.answers : [];
+      const correctAnswer = normalizeExamAnswer(question.correctAnswer, answers.length);
+      if (answers.length < 2 || correctAnswer === null) continue;
+      const item = { ...question, correctAnswer };
+      const critical = isLietQuestion(item);
+      if (isSeparateLietQuestion(item) || (useLegacyPool && critical)) {
+        standalone.push(item);
+        continue;
+      }
+      const group = groups[hasGroups ? getQuestionGroupIndex(item) : 0];
+      if (group) (critical ? group.critical : group.normal).push(item);
+    }
+
+    if (standalone.length < layout.separateCount) {
+      throw new Error(`Kho liệt riêng cần ${layout.separateCount} câu nhưng chỉ có ${standalone.length} câu có đáp án hợp lệ.`);
+    }
+
+    let required = 0;
+    let capacity = 0;
+    for (const group of groups) {
+      const available = group.normal.length + group.critical.length;
+      if (available < group.count) {
+        throw new Error(`Nhóm “${group.name}” cần ${group.count} câu nhưng chỉ có ${available} câu có đáp án hợp lệ.`);
+      }
+      group.minCritical = Math.max(0, group.count - group.normal.length);
+      group.maxCritical = Math.min(group.count, group.critical.length);
+      group.selectedCritical = group.minCritical;
+      required += group.minCritical;
+      capacity += group.maxCritical;
+    }
+
+    const fromGroups = layout.criticalCount - layout.separateCount;
+    if (fromGroups < required) {
+      const shortage = groups.find(group => group.minCritical > 0);
+      const groupMessage = `Nhóm “${shortage.name}” cần ${shortage.count} câu nhưng chỉ có ${shortage.normal.length} câu thường.`;
+      throw new Error(`${groupMessage} Đề cần ít nhất ${required} câu liệt trong các nhóm, cấu hình đang chọn ${fromGroups}.`);
+    }
+    if (fromGroups > capacity) {
+      throw new Error(`Cần ${fromGroups} câu liệt trong các nhóm, nhưng chỉ lấy được ${capacity} theo cơ cấu hiện tại. Hãy kiểm tra các câu đã đánh dấu và chỉ tiêu nhóm.`);
+    }
+
+    // Chọn nhóm trước, rồi chọn các câu khác nhau trong mỗi nhóm.
+    // Giữ trước số câu liệt tối thiểu ở nhóm thiếu câu thường để cơ cấu luôn khả thi.
+    const eligible = groups.filter(group => group.selectedCritical < group.maxCritical);
+    for (let remaining = fromGroups - required; remaining > 0; remaining--) {
+      const index = Math.floor(Math.random() * eligible.length);
+      const group = eligible[index];
+      group.selectedCritical++;
+      if (group.selectedCritical === group.maxCritical) eligible.splice(index, 1);
+    }
+
+    const selected = [];
+    const criticalQuestions = pickRandom(standalone, layout.separateCount);
+    for (const group of groups) {
+      selected.push(...pickRandom(group.normal, group.count - group.selectedCritical));
+      criticalQuestions.push(...pickRandom(group.critical, group.selectedCritical));
+    }
+    shuffle(criticalQuestions);
+
+    const positions = layout.positions.length ? [...layout.positions].sort((a, b) => a - b)
+      : pickRandom(Array.from({ length: layout.total }, (_, index) => index + 1), layout.criticalCount).sort((a, b) => a - b);
+    positions.forEach((position, i) => {
+      selected.splice(position - 1, 0, { ...criticalQuestions[i], isLietQuestion: true });
+    });
+    return selected;
+  }
+
+  return { buildExamQuestions };
+})();
+</script>
+<script>
+'use strict';
+
+let data = null;
+const get = id => document.getElementById(id);
+const letters = 'ABCDE';
+const baseUrl = new URL('./', location.href);
+let attempt = null;
+let timer = null;
+
+function switchScreen(name) {
+  for (const id of ['choose', 'exam', 'result']) get(id).hidden = id !== name;
+  window.scrollTo(0, 0);
+}
+
+function currentSet() {
+  return data.sets[Number(get('set').value)];
+}
+
+function selectedPaper(set) {
+  return set.papers?.find(paper => paper.number === Number(get('paper').value));
+}
+
+function describeSelection() {
+  const set = currentSet();
+  const paper = selectedPaper(set);
+  const length = paper?.totalQuestions ?? set.totalQuestions;
+  const seconds = paper?.durationSeconds ?? getExamDurationSeconds(set);
+  const required = paper?.passScore ?? set.passScore;
+  const duration = seconds % 60 === 0 ? (seconds / 60) + ' phút' : formatExamDuration(seconds);
+  const criticalRequired = (paper?.passRequireLiet ?? set.passRequireLiet) !== false &&
+    (paper ? paper.questions.some(isLietQuestion) : getExamCriticalCount(set) > 0);
+  const extra = criticalRequired ? ' và đúng câu điểm liệt' : '';
+  get('setInfo').textContent = `${length} câu · ${duration} · Đạt từ ${required} câu đúng${extra}`;
+}
+
+function selectSet() {
+  const set = currentSet();
+  get('paperSelect').hidden = set.fixedPapersEnabled !== true;
+  get('paper').replaceChildren(...(set.papers || []).map(
+    paper => new Option('Đề ' + String(paper.number).padStart(2, '0'), paper.number)));
+  get('error').hidden = true;
+  describeSelection();
+}
+
+function start() {
+  const set = currentSet();
+  try {
+    const paper = selectedPaper(set);
+    if (set.fixedPapersEnabled && !paper) throw new Error('Hãy chọn một mã đề.');
+    const duration = paper?.durationSeconds ?? getExamDurationSeconds(set);
+    const layout = paper ? null : getExamQuestionLayout(set);
+    const questions = paper?.questions ?? ExamPapers.buildExamQuestions(set, layout, set.questions);
+    const passScore = paper?.passScore ?? set.passScore;
+    const grading = validateExamGrading(paper?.grading ?? set.grading, questions.length, duration);
+    attempt = {
+      setName: set.name || set.code, questions, answers: Array(questions.length).fill(null),
+      duration, passScore, passRequireLiet: (paper?.passRequireLiet ?? set.passRequireLiet) !== false,
+      grading, started: Date.now(), index: 0
+    };
+    switchScreen('exam');
+    renderQuestion();
+    updateClock();
+    timer = setInterval(updateClock, 250);
+    get('questionTitle').focus({ preventScroll: true });
+  } catch (error) {
+    get('error').textContent = error.message;
+    get('error').hidden = false;
+  }
+}
+
+function appendImage(parent, question) {
+  if (!question.imageUrl) return;
+  let url;
+  try { url = new URL(question.imageUrl, baseUrl); }
+  catch (_) { return; }
+  const inlineImage = /^data:image\/(?:avif|bmp|gif|jpe?g|png|webp);base64,/i.test(url.href);
+  if (url.protocol !== 'https:' && url.origin !== baseUrl.origin && !inlineImage) return;
+  const image = document.createElement('img');
+  image.referrerPolicy = 'no-referrer';
+  image.src = url.href;
+  image.alt = 'Hình minh họa câu hỏi';
+  image.loading = 'lazy';
+  image.className = 'question';
+  image.addEventListener('error', () => {
+    const note = document.createElement('p');
+    note.className = 'meta';
+    note.textContent = 'Chưa tải được hình. Kiểm tra kết nối tới GitHub Pages.';
+    image.replaceWith(note);
+  }, { once: true });
+  parent.append(image);
+}
+
+function renderQuestion() {
+  const { questions, index, answers, setName } = attempt;
+  const question = questions[index];
+  get('examInfo').textContent = `${setName} · ${answers.filter(answer => answer !== null).length}/${answers.length} câu đã làm`;
+  get('questionTitle').textContent = `Câu ${index + 1}. ${question.content}`;
+  get('critical').hidden = !isLietQuestion(question);
+  get('picture').replaceChildren();
+  appendImage(get('picture'), question);
+  get('answers').replaceChildren(...question.answers.map((text, i) => {
+    const label = document.createElement('label');
+    label.className = 'choice';
+    const option = document.createElement('input');
+    option.type = 'radio';
+    option.name = 'answer';
+    option.checked = answers[index] === i + 1;
+    option.addEventListener('change', () => {
+      attempt.answers[index] = i + 1;
+      get('examInfo').textContent = `${setName} · ${answers.filter(answer => answer !== null).length}/${answers.length} câu đã làm`;
+      get('grid').children[index].classList.add('answered');
+    });
+    label.append(option, `${letters[i]}. ${text}`);
+    return label;
+  }));
+  get('grid').replaceChildren(...questions.map((item, i) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = i + 1;
+    button.setAttribute('aria-label', `Câu ${i + 1}${isLietQuestion(item) ? ', câu điểm liệt' : ''}`);
+    if (i === index) button.setAttribute('aria-current', 'true');
+    button.classList.toggle('answered', answers[i] !== null);
+    button.classList.toggle('critical-question', isLietQuestion(item));
+    button.addEventListener('click', () => goTo(i));
+    return button;
+  }));
+  get('prev').disabled = index === 0;
+  get('next').disabled = index + 1 === questions.length;
+}
+
+function goTo(index) {
+  if (index === attempt.index || !attempt.questions[index]) return;
+  if (isLietQuestion(attempt.questions[attempt.index]) &&
+      !confirm(`Câu ${attempt.index + 1} là câu điểm liệt. Bạn muốn chuyển câu?`)) return;
+  attempt.index = index;
+  renderQuestion();
+  get('questionTitle').focus({ preventScroll: true });
+}
+
+function updateClock() {
+  const left = Math.max(0, attempt.duration - Math.floor((Date.now() - attempt.started) / 1000));
+  get('clock').textContent = formatExamDuration(left);
+  if (!left) finish(true);
+}
+
+function reviewQuestion(question, index, answer) {
+  const detail = document.createElement('details');
+  const title = document.createElement('summary');
+  const correct = normalizeExamAnswer(question.correctAnswer, question.answers.length);
+  title.textContent = `Câu ${index + 1} · ${answer === null ? 'Bỏ qua' : answer === correct ? 'Đúng' : 'Sai'}${isLietQuestion(question) ? ' · Câu điểm liệt' : ''}`;
+  const prompt = document.createElement('p');
+  prompt.textContent = question.content;
+  const options = document.createElement('ol');
+  options.type = 'A';
+  const content = document.createElement('div');
+  detail.addEventListener('toggle', () => {
+    if (!detail.open || content.childNodes.length) return;
+    appendImage(content, question);
+  });
+  question.answers.forEach((text, i) => {
+    const item = document.createElement('li');
+    item.classList.toggle('correct', i + 1 === correct);
+    item.textContent = text + (i + 1 === correct ? ' (đáp án đúng)' : '') +
+      (i + 1 === answer ? ' (bạn chọn)' : '');
+    options.append(item);
+  });
+  detail.append(title, prompt, content, options);
+  return detail;
+}
+
+function finish(auto = false) {
+  if (get('exam').hidden) return;
+  const skipped = attempt.answers.filter(answer => answer === null).length;
+  if (!auto && !confirm(skipped ? `Bạn còn ${skipped} câu chưa trả lời. Xác nhận nộp bài?` : 'Xác nhận nộp bài?')) return;
+  clearInterval(timer);
+  const elapsed = Math.min(attempt.duration * 1000, Date.now() - attempt.started);
+  let correct = 0;
+  let missedCritical = false;
+  attempt.questions.forEach((question, i) => {
+    const expected = normalizeExamAnswer(question.correctAnswer, question.answers.length);
+    if (expected !== null && attempt.answers[i] === expected) correct++;
+    else if (isLietQuestion(question)) missedCritical = true;
+  });
+  const passed = correct >= attempt.passScore && (!attempt.passRequireLiet || !missedCritical);
+  const grade = evaluateExamGrading(attempt.grading, correct, elapsed);
+  const verdict = get('verdict');
+  verdict.textContent = passed ? 'Đạt' : 'Không đạt';
+  verdict.className = passed ? 'pass' : 'fail';
+  get('summary').textContent = `${correct}/${attempt.questions.length} câu đúng · ${skipped} câu bỏ qua · Thời gian ${formatExamDuration(Math.ceil(elapsed / 1000))}`;
+  get('grade').hidden = !grade;
+  if (grade) get('grade').textContent = 'Điểm theo quy tắc ' + formatExamPoints(grade.points);
+  get('criticalResult').hidden = !missedCritical;
+  get('criticalResult').textContent = 'Có câu điểm liệt làm sai hoặc bỏ qua.';
+  get('review').replaceChildren(...attempt.questions.map((question, i) =>
+    reviewQuestion(question, i, attempt.answers[i])));
+  switchScreen('result');
+  verdict.focus({ preventScroll: true });
+}
+
+function validateBank(bank) {
+  if (bank?.schemaVersion !== 1 || !Array.isArray(bank.sets) ||
+      !Number.isFinite(Date.parse(bank.publishedAt))) {
+    throw new Error('Tệp ngân hàng đề đang công bố có định dạng chưa hợp lệ.');
+  }
+  if (!bank.sets.length) throw new Error('Hiện chưa có bộ đề ôn luyện được công bố.');
+  const valid = bank.sets.every(set => set && typeof set.id === 'string' && set.id.length > 0 &&
+    (set.fixedPapersEnabled === true
+      ? Array.isArray(set.papers) && set.papers.length > 0 &&
+        set.papers.every(paper => Array.isArray(paper?.questions) && paper.questions.length === paper.totalQuestions)
+      : Array.isArray(set.questions) && set.questions.length > 0));
+  if (!valid) throw new Error('Tệp ngân hàng đề đang công bố thiếu dữ liệu câu hỏi.');
+  return bank;
+}
+
+async function loadBank() {
+  const select = get('set');
+  const startButton = get('start');
+  const retry = get('retry');
+  select.disabled = startButton.disabled = true;
+  retry.hidden = true;
+  get('error').hidden = true;
+  get('setInfo').textContent = 'Đang tải bộ đề từ GitHub Pages…';
+  try {
+    const response = await fetch(new URL('on-luyen-data.json', baseUrl), {
+      cache: 'no-cache', signal: AbortSignal.timeout(20000)
+    });
+    if (!response.ok) throw new Error('Trang ôn luyện chưa tải được ngân hàng đề (HTTP ' + response.status + ').');
+    const bank = validateBank(await response.json());
+    data = bank;
+    select.replaceChildren(...bank.sets.map((set, i) => new Option(set.name || set.code || set.id, i)));
+    const publishedAt = new Intl.DateTimeFormat('vi-VN', {
+      dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh'
+    }).format(new Date(bank.publishedAt));
+    get('version').textContent = 'Dữ liệu công bố lúc ' + publishedAt;
+    selectSet();
+    select.disabled = startButton.disabled = false;
+  } catch (error) {
+    const message = ['TimeoutError', 'TypeError'].includes(error.name)
+      ? 'Chưa kết nối được tới GitHub Pages. Hãy tải lại ngân hàng đề.' : error.message;
+    get('setInfo').textContent = '';
+    select.replaceChildren(new Option('Chưa tải được bộ đề', ''));
+    get('error').textContent = message;
+    get('error').hidden = false;
+    retry.hidden = false;
+  }
+}
+get('set').addEventListener('change', selectSet);
+get('paper').addEventListener('change', describeSelection);
+get('start').addEventListener('click', start);
+get('prev').addEventListener('click', () => goTo(attempt.index - 1));
+get('next').addEventListener('click', () => goTo(attempt.index + 1));
+get('submit').addEventListener('click', () => finish());
+get('restart').addEventListener('click', () => switchScreen('choose'));
+get('retry').addEventListener('click', loadBank);
+loadBank();
+</script>
+</body>
+</html>

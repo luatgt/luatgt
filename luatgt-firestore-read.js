@@ -46,27 +46,44 @@
         return query;
     }
 
-    async function request(auth, method, body, signal) {
+    async function request(auth, path, { body, signal, allowMissing = false } = {}) {
+        const deadline = signal || AbortSignal.timeout(20000);
+        deadline.throwIfAborted();
         const user = auth.currentUser;
-        const projectId = auth.app.options.projectId;
+        const projectId = auth.app?.options?.projectId;
         if (!user || !projectId) throw new Error('Phiên đăng nhập Firestore đã hết hạn.');
         const token = await user.getIdToken();
+        deadline.throwIfAborted();
         if (auth.currentUser !== user) throw new Error('Phiên đăng nhập đã thay đổi.');
         const endpoint = 'https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(projectId) + '/databases/(default)/documents';
-        const response = await fetch(endpoint + ':' + method, {
-            method: 'POST', signal: signal || AbortSignal.timeout(20000),
-            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-            body: JSON.stringify(body)
-        });
-        const result = await response.json();
-        const failure = result.error || (Array.isArray(result) && result.find(item => item.error)?.error);
+        const headers = { Authorization: 'Bearer ' + token };
+        const options = { headers, signal: deadline, cache: 'no-store' };
+        if (body) {
+            options.method = 'POST';
+            headers['Content-Type'] = 'application/json';
+            options.body = JSON.stringify(body);
+        }
+        const response = await fetch(endpoint + path, options);
+        const result = await response.json().catch(() => null);
+        const failure = result?.error || (Array.isArray(result) && result.find(item => item.error)?.error);
+        if (allowMissing && response.status === 404 && failure?.status === 'NOT_FOUND') return null;
         if (!response.ok || failure) {
             const error = new Error(failure?.message || 'Lỗi yêu cầu Firestore (HTTP ' + response.status + ').');
-            error.code = String(failure?.status || response.status).toLowerCase().replaceAll('_', '-');
+            const statusCodes = { 401: 'unauthenticated', 403: 'permission-denied', 429: 'resource-exhausted',
+                503: 'unavailable', 504: 'deadline-exceeded' };
+            error.code = String(failure?.status || statusCodes[response.status] || response.status).toLowerCase().replaceAll('_', '-');
             throw error;
         }
-        if (!Array.isArray(result)) throw new Error('Firestore trả về dữ liệu không hợp lệ.');
+        if (!result) throw new Error('Firestore trả về dữ liệu không hợp lệ.');
         return result;
+    }
+
+    async function getDocument(auth, collectionId, documentId, options = {}) {
+        const path = '/' + encodeURIComponent(collectionId) + '/' + encodeURIComponent(documentId);
+        const result = await request(auth, path, { allowMissing: true, signal: options.signal });
+        if (result === null) return null;
+        if (!result.name) throw new Error('Firestore chưa trả về tài liệu.');
+        return { ...decodeFields(result.fields), id: result.name.split('/').at(-1) };
     }
 
     async function countSnapshot(auth, collectionId, options = {}) {
@@ -74,9 +91,9 @@
             structuredQuery: buildQuery(collectionId, options), aggregations: [{ alias: 'total', count: {} }]
         } };
         if (options.readTime) body.readTime = options.readTime;
-        const result = await request(auth, 'runAggregationQuery', body, options.signal);
-        const snapshot = result.find(item => item.result);
-        const value = Number(snapshot?.result.aggregateFields.total.integerValue);
+        const result = await request(auth, ':runAggregationQuery', { body, signal: options.signal });
+        const snapshot = Array.isArray(result) && result.find(item => item.result);
+        const value = Number(snapshot?.result?.aggregateFields?.total?.integerValue);
         if (!Number.isSafeInteger(value)) throw new Error('Firestore chưa trả về số đếm.');
         return { value, readTime: snapshot.readTime };
     }
@@ -86,7 +103,8 @@
     }
 
     async function list(auth, collectionId, options = {}) {
-        const result = await request(auth, 'runQuery', { structuredQuery: buildQuery(collectionId, options) }, options.signal);
+        const result = await request(auth, ':runQuery', { body: { structuredQuery: buildQuery(collectionId, options) }, signal: options.signal });
+        if (!Array.isArray(result)) throw new Error('Firestore chưa trả về danh sách tài liệu.');
         const documents = result.flatMap(item => item.document ? [item.document] : []);
         let after;
         if (options.order && documents.length) {
@@ -96,5 +114,5 @@
         return { after, records: documents.map(doc => ({ ...decodeFields(doc.fields), id: doc.name.split('/').at(-1) })) };
     }
 
-    global.LuatgtFirestoreRead = { count, countSnapshot, list };
+    global.LuatgtFirestoreRead = { getDocument, count, countSnapshot, list };
 })(globalThis);
