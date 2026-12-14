@@ -496,6 +496,12 @@ header {
   box-shadow: 0 3px 10px rgba(230,57,70,0.4);
 }
 #logoutBtn:hover { transform: translateY(-1px); box-shadow: 0 5px 16px rgba(230,57,70,0.5); }
+.header-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#questionReportFeedbackButton {
+  background: rgba(255,255,255,.15); color: white; border: 1px solid rgba(255,255,255,.3);
+  border-radius: 10px; padding: 8px 12px; cursor: pointer; font-size: 13px; font-weight: 700;
+}
+#questionReportFeedbackButton:hover { background: rgba(255,255,255,.28); }
 .welcome-bar {
   padding: 10px 28px; background: rgba(0,0,0,0.15);
   font-size: 14px; display: flex; align-items: center; gap: 8px;
@@ -872,6 +878,7 @@ header { padding-top: env(safe-area-inset-top); }
 </style>
 <link rel="icon" href="data:,">
 <script src="luatgt-access.js?v=20261208-login"></script>
+<script defer src="luatgt-report-feedback.js?v=1"></script>
 </head>
 <body>
 
@@ -890,6 +897,7 @@ header { padding-top: env(safe-area-inset-top); }
     </div>
     <div class="header-clock" id="headerClock">--:--:--</div>
     <div class="header-actions">
+      <button type="button" id="questionReportFeedbackButton" hidden>Phản hồi báo lỗi</button>
       <button id="logoutBtn" onclick="showConfirmLogout()">Đăng xuất</button>
     </div>
   </div>
@@ -1407,6 +1415,7 @@ async function _doEnsureAuth() {
 
 const activeStudentAccess = LuatgtAccess.studentSession();
 let maintenanceGate, accessEnded = false;
+let studentReportFeedback;
 
 // =====================================================================
 // HASH HELPERS
@@ -1507,6 +1516,7 @@ function showConfirmLogout() { document.getElementById('confirmLogoutModal').cla
 function closeConfirmLogout() { document.getElementById('confirmLogoutModal').classList.remove('show'); }
 
 function stopStudentPage(offline) {
+  studentReportFeedback?.close();
   maintenanceGate?.stop();
   UnsubManager.removeAll();
   clearTimeout(_inviteTimeout);
@@ -2741,6 +2751,21 @@ async function saveProfileUpdates() {
 // =====================================================================
 // KHỞI ĐỘNG — CƠ CHẾ CHỐNG TREO 2 LỚP
 // =====================================================================
+document.addEventListener('DOMContentLoaded', () => {
+  if (!activeStudentAccess || accessEnded) return;
+  studentReportFeedback = window.LuatgtReportFeedback?.connect({
+    trigger: document.getElementById('questionReportFeedbackButton'),
+    scope: `student:${activeStudentAccess.id}`,
+    getContext: async () => {
+      await maintenanceGate.requireOpen();
+      const user = await _doEnsureAuth();
+      if (accessEnded || isKicked || !LuatgtAccess.sameStudentSession(activeStudentAccess)) {
+        throw new Error('Phiên đã kết thúc.');
+      }
+      return { db, user };
+    }
+  });
+});
 void initPage();
 </script>
 

@@ -771,7 +771,7 @@ const ExamPapers = (() => {
       font-size: 13px;
     }
 
-    .header-btns { display: flex; gap: 8px; }
+    .header-btns { display: flex; flex-wrap: wrap; gap: 8px; }
     .btn-header {
       padding: 8px 16px;
       border: none;
@@ -1007,6 +1007,10 @@ const ExamPapers = (() => {
     #questionReportForm textarea { resize: vertical; min-height: 92px; }
     #questionReportStatus { font-size: 13px; line-height: 1.45; }
     #questionReportStatus[data-error="true"] { color: var(--red); }
+    #questionReportReceipt { display: grid; gap: 6px; }
+    #questionReportReceipt[hidden] { display: none; }
+    #questionReportReceiptCode { width: 100%; font-size: 13px; padding: 7px; }
+    #questionReportReceiptCopy { justify-self: start; }
     .question-report-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
     .question-report-actions button {
       min-height: 40px; padding: 8px 14px; border: 0; border-radius: 8px;
@@ -1527,6 +1531,7 @@ const ExamPapers = (() => {
     .modal { padding-bottom: env(safe-area-inset-bottom); }
   </style>
 <script src="luatgt-access.js?v=20261208-login"></script>
+<script defer src="luatgt-report-feedback.js?v=1"></script>
 </head>
 
 <body>
@@ -1539,6 +1544,7 @@ const ExamPapers = (() => {
     </div>
     <div class="clock-box" id="liveClock">--:--:--</div>
     <div class="header-btns" id="headerBtns">
+      <button type="button" class="btn-header btn-back" id="questionReportFeedbackButton" hidden>Phản hồi báo lỗi</button>
       <button class="btn-header btn-back" onclick="location.href=IS_GUEST?'index.html':'exam.html'">⬅ Quay lại</button>
       <button class="btn-header btn-logout" onclick="showConfirmLogout()">Đăng xuất</button>
     </div>
@@ -1823,6 +1829,11 @@ const ExamPapers = (() => {
       <textarea id="questionReportComment" maxlength="1000" rows="3" required
                 placeholder="Ghi rõ chỗ sai và đề xuất sửa nếu có"></textarea>
       <p id="questionReportStatus" role="status" aria-live="polite"></p>
+      <div id="questionReportReceipt" hidden>
+        <label for="questionReportReceiptCode">Mã tra cứu phản hồi</label>
+        <input id="questionReportReceiptCode" type="text" readonly spellcheck="false">
+        <button type="button" id="questionReportReceiptCopy" class="mbtn-back">Sao chép mã</button>
+      </div>
       <div class="question-report-actions">
         <button type="button" class="mbtn-back" id="questionReportClose"
                 onclick="this.closest('dialog').close()">Đóng</button>
@@ -2020,6 +2031,20 @@ const ExamPapers = (() => {
   // UI SETUP
   // ================================================================
   async function setupUI() {
+    if (!questionReportFeedback && !new URLSearchParams(location.search).get('roomId')) {
+      questionReportFeedback = window.LuatgtReportFeedback?.connect({
+        trigger: document.getElementById('questionReportFeedbackButton'),
+        scope: IS_STUDENT ? `student:${activeStudent.id}` : 'guest',
+        getContext: async () => {
+          await requireTestAccess();
+          const user = await ensureAuth();
+          if (accessEnded || (IS_STUDENT && !LuatgtAccess.sameStudentSession(activeStudent))) {
+            throw new Error('Phiên đã kết thúc.');
+          }
+          return { db, user };
+        }
+      });
+    }
     if (IS_GUEST) {
       document.getElementById("guestBanner").style.display = "flex";
       document.getElementById("studentBanner").style.display = "none";
@@ -2050,6 +2075,7 @@ const ExamPapers = (() => {
   function showConfirmLogout() { document.getElementById("confirmLogoutModal").classList.add("show"); }
   function closeConfirmLogout() { document.getElementById("confirmLogoutModal").classList.remove("show"); }
   function stopTestPage(offline) {
+    questionReportFeedback?.close();
     examSubmitted = true;
     clearInterval(timerInterval);
     clearInterval(_waitCdInterval);
@@ -2435,7 +2461,8 @@ const ExamPapers = (() => {
       const note = document.getElementById("headerEn");
       if (note) note.textContent = "Không thoát trình duyệt khi đang làm bài";
       const buttons = document.getElementById("headerBtns");
-      if (buttons) buttons.replaceChildren();
+      const feedback = document.getElementById('questionReportFeedbackButton');
+      if (buttons && feedback) buttons.replaceChildren(feedback);
       renderQuestion(0);
       buildQmap();
     } catch (error) {
@@ -2448,7 +2475,21 @@ const ExamPapers = (() => {
 
   const questionReportDialog = document.getElementById('questionReportDialog');
   const questionReportForm = document.getElementById('questionReportForm');
+  const questionReportReceipt = document.getElementById('questionReportReceipt');
+  const questionReportReceiptCode = document.getElementById('questionReportReceiptCode');
   let questionReportDraft = null;
+  let questionReportFeedback;
+
+  document.getElementById('questionReportReceiptCopy').addEventListener('click', async () => {
+    questionReportReceiptCode.focus();
+    questionReportReceiptCode.select();
+    try {
+      await navigator.clipboard.writeText(questionReportReceiptCode.value);
+      setQuestionReportStatus('Đã sao chép mã. Bạn có thể dùng mã ở mục Phản hồi báo lỗi.');
+    } catch (_) {
+      setQuestionReportStatus('Mã đã được chọn. Hãy sao chép để tra cứu trên thiết bị khác.');
+    }
+  });
 
   function questionReportButton(index) {
     return _waitRoomId ? '' : `<button type="button" class="question-report-trigger"
@@ -2519,8 +2560,10 @@ const ExamPapers = (() => {
       imageUrl: originalImage.length <= 2048 && !/^data:/i.test(originalImage) ? originalImage : '',
       hasImage: Boolean(originalImage)
     };
-    questionReportDraft = { index, snapshot, ref: null, reporterUid: '', sending: false, sent: false };
+    questionReportDraft = { index, snapshot, ref: null, reporterUid: '', replyCode: '', sending: false, sent: false };
     questionReportForm.reset();
+    questionReportReceipt.hidden = true;
+    questionReportReceiptCode.value = '';
     document.getElementById('questionReportType').disabled = false;
     document.getElementById('questionReportComment').disabled = false;
     document.getElementById('questionReportSend').disabled = false;
@@ -2556,11 +2599,13 @@ const ExamPapers = (() => {
       if (!draft.ref || draft.reporterUid !== user.uid) {
         draft.ref = db.collection('questionReports').doc();
         draft.reporterUid = user.uid;
+        draft.replyCode = window.LuatgtReportFeedback?.createCode() || '';
       }
       const report = {
         ...draft.snapshot, category: type.value, comment: details,
         reporterUid: user.uid, studentCode: IS_STUDENT ? studentCode : '',
         ...(IS_STUDENT && studentCode && studentName.trim() ? { studentName: studentName.trim().slice(0, 250) } : {}),
+        ...(draft.replyCode ? { replyCode: draft.replyCode } : {}),
         status: 'new', createdAt: firebase.firestore.FieldValue.serverTimestamp()
       };
       const saved = await saveQuestionReport(draft.ref, report);
@@ -2569,7 +2614,18 @@ const ExamPapers = (() => {
         type.value = saved.category;
         comment.value = saved.comment;
       }
-      setQuestionReportStatus(saved ? 'Đã xác nhận báo cáo từ lần gửi trước.' : 'Đã gửi báo lỗi cho quản trị viên.');
+      const confirmed = saved || report;
+      if (confirmed.replyCode) {
+        questionReportFeedback?.remember(confirmed.replyCode, {
+          reporterUid: confirmed.reporterUid, sentAt: Date.now(),
+          setName: confirmed.setName, questionNumber: confirmed.questionNumber, bankOrder: confirmed.bankOrder
+        });
+        questionReportReceiptCode.value = confirmed.replyCode;
+        questionReportReceipt.hidden = false;
+      }
+      setQuestionReportStatus(confirmed.replyCode
+        ? 'Đã gửi báo lỗi. Mở Phản hồi báo lỗi trên trang này hoặc lưu mã để tra cứu trên thiết bị khác.'
+        : 'Đã gửi báo lỗi. Mở Phản hồi báo lỗi để xem kết quả khi Admin trả lời.');
       if (questionReportDialog.open) document.getElementById('questionReportClose').focus();
     } catch (error) {
       console.warn('Gửi báo lỗi câu hỏi:', error?.code || error?.message);
@@ -2911,7 +2967,8 @@ const ExamPapers = (() => {
       button.style.cssText = 'background:var(--green);color:white;';
       button.textContent = PUBLIC_PRACTICE_MODE ? 'Chọn bộ ôn luyện' : '🏠 Trang chủ';
       button.addEventListener('click', returnAfterPractice);
-      hBtn.replaceChildren(button);
+      const feedback = document.getElementById('questionReportFeedbackButton');
+      hBtn.replaceChildren(...[feedback, button].filter(Boolean));
     }
     if (PUBLIC_PRACTICE_MODE) {
       document.getElementById('resultReturnButton').textContent = 'Chọn bộ ôn luyện';

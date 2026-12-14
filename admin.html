@@ -1185,6 +1185,7 @@ main { flex: 1; padding: 24px; overflow-y: auto; min-width: 0; }
 #questionReportReadStatus { font-size: 13px; color: var(--text-secondary); }
 #questionReportReviewForm { display: grid; gap: 8px; }
 #questionReportReviewForm textarea { resize: vertical; }
+.question-report-reply-help { color: var(--text-secondary); font-size: 13px; }
 #questionReportReviewMessage { color: var(--danger); font-size: 13px; }
 .question-report-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 600px; }
@@ -4551,10 +4552,17 @@ D. Đáp án D
         </select>
         <label for="questionReportReviewNote">Ghi chú xử lý</label>
         <textarea id="questionReportReviewNote" rows="3" maxlength="1000"></textarea>
+        <label for="questionReportReplyText">Phản hồi gửi người báo lỗi</label>
+        <textarea id="questionReportReplyText" rows="3" maxlength="1000"
+                  aria-describedby="questionReportReplyState"
+                  placeholder="Ghi kết quả kiểm tra và nội dung đã sửa"></textarea>
+        <p class="question-report-reply-help" id="questionReportReplyState" role="status"></p>
         <p id="questionReportReviewMessage" role="status"></p>
         <div class="question-report-form-actions">
-          <button type="button" class="btn btn-secondary" onclick="closeQuestionReportReview()">Đóng</button>
+          <button type="button" class="btn btn-secondary" id="questionReportReviewCloseButton"
+                  onclick="closeQuestionReportReview()">Đóng</button>
           <button type="submit" class="btn btn-primary" id="questionReportReviewSaveButton">Lưu xử lý</button>
+          <button type="submit" class="btn btn-success" id="questionReportReplySendButton">Lưu và gửi phản hồi</button>
         </div>
       </form>
     </dialog>
@@ -14278,7 +14286,8 @@ const questionReportDate = new Intl.DateTimeFormat('vi-VN', {
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
 });
 const questionReportsView = {
-    records: [], page: 1, unsubscribe: null, loading: true, error: '', editing: null, deleting: false
+    records: [], page: 1, unsubscribe: null, loading: true, error: '', editing: null, deleting: false,
+    replyDrafts: new Map()
 };
 
 function isQuestionReportRead(report) {
@@ -14308,7 +14317,7 @@ function refreshQuestionReports() {
     if (!editing) return;
     const latest = questionReportsView.records.find(report => report.id === editing.report.id);
     if (latest) renderQuestionReportReadState(latest, editing.saving);
-    else if (!questionReportsView.loading && !questionReportsView.error) closeQuestionReportReview();
+    else if (!editing.saving && !questionReportsView.loading && !questionReportsView.error) closeQuestionReportReview();
 }
 
 function startQuestionReports() {
@@ -14334,6 +14343,15 @@ function closeQuestionReportReview() {
     questionReportsView.editing = null;
     const dialog = document.getElementById('adminQuestionReportDialog');
     if (dialog.open) dialog.close();
+}
+
+function stopQuestionReports() {
+    questionReportsView.unsubscribe?.();
+    questionReportsView.unsubscribe = null;
+    questionReportsView.records = [];
+    questionReportsView.replyDrafts.clear();
+    closeQuestionReportReview();
+    updateQuestionReportsBadge();
 }
 
 function reloadQuestionReports() {
@@ -14412,7 +14430,8 @@ function renderQuestionReports() {
         <td class="question-report-sender">${sender.code
             ? `<b>${escapeHtml(sender.code)}</b><small>${escapeHtml(sender.name)}</small>` : escapeHtml(sender.name)}</td>
         <td>${escapeHtml(questionReportStatuses[report.status] || '—')}
-            ${isQuestionReportRead(report) ? '<small>Đã đọc</small>' : '<small class="question-report-unread">Chưa đọc</small>'}</td>
+            ${isQuestionReportRead(report) ? '<small>Đã đọc</small>' : '<small class="question-report-unread">Chưa đọc</small>'}
+            ${report.repliedAt ? '<small>Đã phản hồi</small>' : ''}</td>
         <td><div class="question-report-row-actions">
             <button type="button" class="btn btn-info btn-sm" data-report-view>Xem</button>
             ${canDeleteQuestionReport(report) ? `<button type="button" class="btn btn-danger btn-sm"
@@ -14439,8 +14458,23 @@ function renderQuestionReportReadState(report, saving) {
     document.getElementById('questionReportReviewNote').disabled = saving;
     const save = document.getElementById('questionReportReviewSaveButton');
     save.disabled = saving;
-    save.textContent = saving ? 'Đang lưu…' : 'Lưu xử lý';
+    document.getElementById('questionReportReviewCloseButton').disabled = saving;
     safeSet('questionReportReadStatus', read ? `Đã đọc · ${formatQuestionReportTime(report.readAt)}` : 'Chưa đọc');
+    renderQuestionReportReplyState(report, saving);
+}
+
+function renderQuestionReportReplyState(report, saving) {
+    const hasRecipient = typeof report.reporterUid === 'string' && report.reporterUid.length > 0;
+    const resolved = document.getElementById('questionReportReviewStatus').value === 'resolved';
+    const send = document.getElementById('questionReportReplySendButton');
+    document.getElementById('questionReportReplyText').disabled = saving || !hasRecipient;
+    send.disabled = saving || !resolved || !hasRecipient;
+    const state = document.getElementById('questionReportReplyState');
+    if (!hasRecipient) state.textContent = 'Báo lỗi này thiếu thông tin để gửi phản hồi.';
+    else if (!resolved) state.textContent = 'Chọn Đã xử lý để gửi phản hồi cho người báo lỗi.';
+    else state.textContent = report.repliedAt
+        ? `Đã gửi · ${formatQuestionReportTime(report.repliedAt)}`
+        : 'Chưa gửi phản hồi.';
 }
 
 function openQuestionReportReview(report) {
@@ -14493,6 +14527,8 @@ function openQuestionReportReview(report) {
     document.getElementById('questionReportReviewStatus').value = Object.hasOwn(questionReportStatuses, report.status)
         ? report.status : 'new';
     document.getElementById('questionReportReviewNote').value = safeText(report.reviewNote);
+    document.getElementById('questionReportReplyText').value =
+        questionReportsView.replyDrafts.get(report.id) ?? safeText(report.replyText);
     renderQuestionReportReadState(report, false);
     safeSet('questionReportReviewMessage', '');
     dialog.showModal();
@@ -14504,7 +14540,7 @@ function questionReportWriteMessage(error, action) {
     if (!code) return error?.message || `Chưa ${action}.`;
 
     const help = {
-        'permission-denied': 'Firestore từ chối quyền ghi. Kiểm tra tài khoản Admin và Rules của questionReports.',
+        'permission-denied': 'Firestore từ chối quyền ghi. Kiểm tra tài khoản Admin và Firestore Rules.',
         'unauthenticated': 'Phiên Admin đã hết hiệu lực. Đăng nhập lại rồi thử lưu.',
         'resource-exhausted': 'Firestore báo hết hạn mức. Kiểm tra mức sử dụng trong Firebase Console.',
         'unavailable': 'Kết nối tới Firestore đang gián đoạn. Thử lại khi kết nối ổn định.',
@@ -14525,13 +14561,26 @@ async function saveQuestionReportReview(event) {
         return;
     }
     const { report } = editing;
+    const sendingReply = event.submitter?.id === 'questionReportReplySendButton';
     const readOnSave = document.getElementById('questionReportReadCheck').checked;
     const status = document.getElementById('questionReportReviewStatus').value;
     const reviewNote = document.getElementById('questionReportReviewNote').value.trim();
+    const replyField = document.getElementById('questionReportReplyText');
+    const replyText = replyField.value.trim();
+    const keepingReplyDraft = !sendingReply && replyText !== safeText(report.replyText).trim();
+    if (sendingReply && (status !== 'resolved' || !replyText)) {
+        safeSet('questionReportReviewMessage', 'Chọn Đã xử lý và nhập nội dung phản hồi.');
+        replyField.focus();
+        return;
+    }
     const originalStatus = Object.hasOwn(questionReportStatuses, report.status) ? report.status : 'new';
     const originalNote = safeText(report.reviewNote).trim();
     const reviewChanged = status !== originalStatus || reviewNote !== originalNote;
-    if (!readOnSave && !reviewChanged) {
+    if (!readOnSave && !reviewChanged && !sendingReply) {
+        if (keepingReplyDraft) {
+            safeSet('questionReportReviewMessage', 'Bấm Lưu và gửi phản hồi để gửi nội dung vừa nhập.');
+            return;
+        }
         closeQuestionReportReview();
         return;
     }
@@ -14539,7 +14588,7 @@ async function saveQuestionReportReview(event) {
     const ref = db.collection('questionReports').doc(report.id);
     editing.saving = true;
     refreshQuestionReports();
-    safeSet('questionReportReviewMessage', '');
+    safeSet('questionReportReviewMessage', sendingReply ? 'Đang gửi phản hồi…' : 'Đang lưu xử lý…');
 
     try {
         const changed = await db.runTransaction(async transaction => {
@@ -14562,15 +14611,42 @@ async function saveQuestionReportReview(event) {
                 next.readBy = user.uid;
                 next.readAt = firebase.firestore.FieldValue.serverTimestamp();
             }
-            if (Object.keys(next).length === 0) return false;
-            transaction.update(ref, next);
-            return true;
+            if (sendingReply) {
+                if ((next.status || latest.status) !== 'resolved' || !latest.reporterUid) {
+                    throw new Error('Báo lỗi phải ở trạng thái Đã xử lý và có người nhận.');
+                }
+                if (safeText(latest.replyText) !== safeText(report.replyText) ||
+                    (roomTimestampMillis(latest.repliedAt) || 0) !== (roomTimestampMillis(report.repliedAt) || 0)) {
+                    throw new Error('Phản hồi vừa được cập nhật. Đóng và mở lại để xem nội dung mới.');
+                }
+                if (!latest.repliedAt || replyText !== latest.replyText) {
+                    const repliedAt = firebase.firestore.FieldValue.serverTimestamp();
+                    next.replyText = replyText;
+                    next.repliedAt = repliedAt;
+                    const replyRef = db.collection('questionReportReplies').doc(latest.replyCode || report.id);
+                    transaction.set(replyRef, {
+                        reportId: report.id, reporterUid: latest.reporterUid,
+                        setName: latest.setName, questionNumber: latest.questionNumber,
+                        bankOrder: latest.bankOrder || 0, message: replyText, repliedAt
+                    });
+                }
+            }
+            const hasChanges = Object.keys(next).length > 0;
+            if (hasChanges) transaction.update(ref, next);
+            return hasChanges;
         });
+        if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+        if (keepingReplyDraft) questionReportsView.replyDrafts.set(report.id, replyText);
+        else questionReportsView.replyDrafts.delete(report.id);
         if (questionReportsView.editing === editing) closeQuestionReportReview();
-        showToast(changed ? 'Đã lưu báo lỗi câu hỏi.' : 'Báo cáo đã được đánh dấu đã đọc.', 'success');
+        let message = changed ? 'Đã lưu báo lỗi câu hỏi.' : 'Báo cáo đã được đánh dấu đã đọc.';
+        if (sendingReply) message = changed ? 'Đã lưu và gửi phản hồi.' : 'Phản hồi này đã được gửi.';
+        if (keepingReplyDraft) message += ' Bản nháp phản hồi vẫn còn khi mở lại báo lỗi.';
+        showToast(message, 'success');
     } catch (error) {
         if (questionReportsView.editing === editing) {
-            safeSet('questionReportReviewMessage', questionReportWriteMessage(error, 'lưu được xử lý'));
+            safeSet('questionReportReviewMessage',
+                questionReportWriteMessage(error, sendingReply ? 'gửi được phản hồi' : 'lưu được xử lý'));
         }
     } finally {
         editing.saving = false;
@@ -14594,6 +14670,7 @@ async function deleteQuestionReport(report) {
             transaction.delete(ref);
             return true;
         });
+        questionReportsView.replyDrafts.delete(report.id);
         showToast(deleted ? 'Đã xóa báo lỗi.' : 'Báo cáo đã được xóa.', 'success');
     } catch (error) {
         showToast(questionReportWriteMessage(error, 'xóa được báo cáo'), 'error');
@@ -14605,6 +14682,13 @@ async function deleteQuestionReport(report) {
 
 document.getElementById('adminQuestionReportDialog').addEventListener('close', event => {
     if (!event.target.open) questionReportsView.editing = null;
+});
+document.getElementById('adminQuestionReportDialog').addEventListener('cancel', event => {
+    if (questionReportsView.editing?.saving) event.preventDefault();
+});
+document.getElementById('questionReportReviewStatus').addEventListener('change', () => {
+    const editing = questionReportsView.editing;
+    if (editing) renderQuestionReportReplyState(editing.report, editing.saving);
 });
 document.getElementById('questionReportReviewForm').addEventListener('submit', saveQuestionReportReview);
 
